@@ -1629,7 +1629,7 @@ class DisputeWorkflow:
     def confirm_chargeback_escalation(
         self,
         case_id: str,
-        user_confirmed: bool = True,
+        user_confirmed: bool = False,
         bank_name: str | None = None,
     ) -> DisputeCase:
         """Confirm or decline Chargeback escalation."""
@@ -1639,6 +1639,100 @@ class DisputeWorkflow:
             user_confirmed=user_confirmed,
             bank_name=bank_name,
         )
+
+    def sync_thread(
+        self,
+        case_id: str,
+        thread_id: str | None = None,
+        simulate_ai_failure: str | None = None,
+    ) -> dict[str, Any]:
+        """Poll the configured MailProvider (e.g. real GmailProvider) for new replies in a case thread.
+
+        Skips outbound/SENT messages, already-attached evidence emails, and already-processed
+        message IDs, feeding only newly arrived inbound support replies into sync_and_process_reply().
+        """
+        case = self._require_case(case_id)
+        target_thread_id = thread_id or case.primary_thread_id
+        if not target_thread_id:
+            return {
+                "synced": False,
+                "thread_id": None,
+                "fetched_count": 0,
+                "new_replies_processed": 0,
+                "skipped_count": 0,
+                "results": [],
+                "detail": "Case has no primary_thread_id yet; send initial contact or specify thread_id first.",
+            }
+
+        thread_messages = self.mail.get_thread(target_thread_id)
+        existing_evidence = self.db.get_evidence(case_id)
+        known_evidence_ids = {ev.email_id for ev in existing_evidence}
+        sent_draft_ids = {
+            d.sent_message_id for d in self.db.list_drafts(case_id) if d.sent_message_id
+        }
+
+        processed_results: list[dict[str, Any]] = []
+        skipped = 0
+
+        for msg in thread_messages:
+            labels_upper = {lbl.upper() for lbl in (msg.labels or [])}
+            is_outbound = (
+                "SENT" in labels_upper
+                or msg.sender.strip().lower() == "me"
+                or msg.id in sent_draft_ids
+            )
+            if (
+                is_outbound
+                or msg.id in known_evidence_ids
+                or self.db.is_message_processed(case_id, msg.id)
+            ):
+                skipped += 1
+                continue
+
+            res = self.sync_and_process_reply(
+                case_id=case_id,
+                message=msg,
+                simulate_ai_failure=simulate_ai_failure,
+            )
+            processed_results.append(res)
+            known_evidence_ids.add(msg.id)
+
+        if processed_results:
+            self._log_event(
+                case.id,
+                "thread_synced",
+                f"已从邮箱线程 {target_thread_id} 同步并处理 {len(processed_results)} 封新客服回信。",
+                {
+                    "thread_id": target_thread_id,
+                    "fetched_count": len(thread_messages),
+                    "new_replies_processed": len(processed_results),
+                    "skipped_count": skipped,
+                },
+            )
+
+        return {
+            "synced": True,
+            "thread_id": target_thread_id,
+            "fetched_count": len(thread_messages),
+            "new_replies_processed": len(processed_results),
+            "skipped_count": skipped,
+            "results": processed_results,
+        }
+
+    def sync_all_active_threads(
+        self,
+        simulate_ai_failure: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Poll all non-resolved cases that have an established primary_thread_id."""
+        reports: list[dict[str, Any]] = []
+        for case in self.db.list_cases():
+            if case.status in (CaseStatus.RESOLVED, CaseStatus.ESCALATED_CHARGEBACK):
+                continue
+            if not case.primary_thread_id:
+                continue
+            report = self.sync_thread(case.id, simulate_ai_failure=simulate_ai_failure)
+            reports.append({"case_id": case.id, **report})
+        return reports
 
     def get_case_summary(self, case_id: str) -> dict[str, Any]:
         """Return complete case state, portal, candidates, evidence, drafts, followups, interventions, and events."""

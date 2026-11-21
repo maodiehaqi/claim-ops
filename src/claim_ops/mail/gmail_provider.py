@@ -94,12 +94,14 @@ class GmailProvider(MailProvider):
         token_path: str | Path | None = None,
         client_secrets_path: str | Path | None = None,
         scopes: list[str] | None = None,
+        service: Any = None,
     ) -> None:
         self.token_path = Path(token_path) if token_path is not None else DEFAULT_TOKEN_PATH
         self.client_secrets_path = Path(client_secrets_path) if client_secrets_path is not None else None
         self.scopes = list(scopes) if scopes is not None else list(GMAIL_SCOPES)
         self._creds: Any = None
-        self._service: Any = None
+        self._service: Any = service
+        self._injected_service: bool = service is not None
 
     def get_permalink(self, message_id: str) -> str:
         return f"https://mail.google.com/mail/u/0/#all/{message_id}"
@@ -160,6 +162,8 @@ class GmailProvider(MailProvider):
         return True
 
     def _get_service(self) -> Any:
+        if self._injected_service and self._service is not None:
+            return self._service
         _ensure_google_libs()
         if self._service is not None and self._creds is not None and self._creds.valid:
             return self._service

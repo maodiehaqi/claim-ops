@@ -989,3 +989,319 @@ def test_10_post_send_crash_and_uncertain_outcome_no_blind_retry(tmp_path: Path)
     assert res_retry["ambiguous_outcome"] is True
     assert res_retry["requires_manual_reconcile"] is True
     db_b.close()
+
+
+# ---------------------------------------------------------------------------
+# Test 11: Web API Explicit Confirmation (Fail-Closed on Missing/False Field)
+# ---------------------------------------------------------------------------
+
+
+def test_11_web_api_explicit_confirmation_fail_closed(tmp_path: Path) -> None:
+    from claim_ops.web.app import create_app
+
+    cred_store = CredentialStore(
+        fallback_path=tmp_path / "web_failclosed_creds.json",
+        use_keyring=False,
+    )
+    mail = MockGmailProvider()
+    fastapi_app = create_app(
+        db_path=tmp_path / "web_failclosed.db",
+        mail_provider=mail,
+        cred_store=cred_store,
+    )
+    client = TestClient(fastapi_app)
+
+    # Create Claude/Stripe case and prepare initial draft
+    c_resp = client.post(
+        "/api/cases",
+        json={"description": "Claude Pro 取消续费后仍然被 Stripe 扣了 $20", "ai_enabled": False},
+    )
+    assert c_resp.status_code == 200
+    case_id = c_resp.json()["id"]
+
+    d_resp = client.post(f"/api/cases/{case_id}/drafts/initial")
+    assert d_resp.status_code == 200
+    draft_id = d_resp.json()["draft"]["id"]
+
+    # 1) Send endpoint: missing body, empty JSON {}, and user_confirmed=False MUST NOT send
+    for payload in (None, {}, {"user_confirmed": False}):
+        resp = (
+            client.post(f"/api/cases/{case_id}/drafts/{draft_id}/send")
+            if payload is None
+            else client.post(f"/api/cases/{case_id}/drafts/{draft_id}/send", json=payload)
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["sent"] is False
+        assert data["requires_confirmation"] is True
+        assert len(mail.sent_messages) == 0
+
+    # Explicit user_confirmed=True DOES send
+    ok_send = client.post(
+        f"/api/cases/{case_id}/drafts/{draft_id}/send",
+        json={"user_confirmed": True},
+    )
+    assert ok_send.status_code == 200
+    assert ok_send.json()["sent"] is True
+    assert len(mail.sent_messages) == 1
+
+    # 2) Chargeback confirm endpoint: missing body, empty JSON {}, and user_confirmed=False MUST NOT escalate
+    prep_resp = client.post(f"/api/cases/{case_id}/chargeback/prepare")
+    assert prep_resp.status_code == 200
+
+    for payload in (None, {}, {"user_confirmed": False}):
+        resp = (
+            client.post(f"/api/cases/{case_id}/chargeback/confirm")
+            if payload is None
+            else client.post(f"/api/cases/{case_id}/chargeback/confirm", json=payload)
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["escalated"] is False
+        assert data["requires_confirmation"] is True
+        assert data["case"]["status"] != CaseStatus.ESCALATED_CHARGEBACK.value
+
+    # Explicit user_confirmed=True DOES escalate
+    ok_cb = client.post(
+        f"/api/cases/{case_id}/chargeback/confirm",
+        json={"user_confirmed": True},
+    )
+    assert ok_cb.status_code == 200
+    cb_data = ok_cb.json()
+    assert cb_data["escalated"] is True
+    assert cb_data["case"]["status"] == CaseStatus.ESCALATED_CHARGEBACK.value
+
+
+# ---------------------------------------------------------------------------
+# Test 12: Real GmailProvider Thread Sync / Polling into Workflow (Realistic Gmail API Mock)
+# ---------------------------------------------------------------------------
+
+
+def test_12_real_gmail_provider_thread_sync_into_workflow(tmp_path: Path) -> None:
+    from claim_ops.web.app import create_app
+
+    def _b64(text: str) -> str:
+        return base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii").rstrip("=")
+
+    def _gmail_raw_msg(
+        *,
+        msg_id: str,
+        thread_id: str,
+        sender: str,
+        to: str,
+        subject: str,
+        date_hdr: str,
+        body_text: str,
+        label_ids: list[str],
+    ) -> dict[str, Any]:
+        return {
+            "id": msg_id,
+            "threadId": thread_id,
+            "labelIds": label_ids,
+            "payload": {
+                "mimeType": "multipart/alternative",
+                "headers": [
+                    {"name": "From", "value": sender},
+                    {"name": "To", "value": to},
+                    {"name": "Subject", "value": subject},
+                    {"name": "Date", "value": date_hdr},
+                ],
+                "parts": [
+                    {"mimeType": "text/plain", "body": {"data": _b64(body_text)}},
+                ],
+            },
+        }
+
+    # Realistic Gmail API v1 service mock matching users().messages().list/get/send & users().threads().get
+    class RealisticGmailApiService:
+        def __init__(self) -> None:
+            self.messages: dict[str, dict[str, Any]] = {}
+            self.threads: dict[str, list[str]] = {}
+            self.sent_counter = 0
+
+        def add_raw_message(self, raw: dict[str, Any]) -> None:
+            mid = raw["id"]
+            tid = raw["threadId"]
+            self.messages[mid] = raw
+            self.threads.setdefault(tid, [])
+            if mid not in self.threads[tid]:
+                self.threads[tid].append(mid)
+
+        def users(self):
+            outer = self
+
+            class _Exec:
+                def __init__(self, payload: Any) -> None:
+                    self._payload = payload
+
+                def execute(self) -> Any:
+                    return self._payload
+
+            class _Messages:
+                def list(self, userId: str, q: str = "", maxResults: int = 20):
+                    tokens = [t.lower() for t in q.replace("OR", " ").split() if t.strip()]
+                    matched = []
+                    for mid, raw in outer.messages.items():
+                        hdrs = " ".join(h["value"] for h in raw["payload"]["headers"])
+                        part_text = ""
+                        for p in raw["payload"].get("parts", []):
+                            data = p.get("body", {}).get("data", "")
+                            if data:
+                                pad = data + "=" * ((4 - len(data) % 4) % 4)
+                                part_text += base64.urlsafe_b64decode(pad).decode("utf-8", errors="ignore")
+                        blob = f"{hdrs} {part_text}".lower()
+                        if not tokens or any(tok in blob for tok in tokens):
+                            matched.append({"id": mid, "threadId": raw["threadId"]})
+                    return _Exec({"messages": matched[:maxResults]})
+
+                def get(self, userId: str, id: str, format: str = "full"):
+                    return _Exec(outer.messages[id])
+
+                def send(self, userId: str, body: dict[str, Any]):
+                    outer.sent_counter += 1
+                    mid = f"gmail-sent-{outer.sent_counter}"
+                    tid = body.get("threadId") or f"gmail-thr-{outer.sent_counter}"
+                    raw_bytes = base64.urlsafe_b64decode(body["raw"] + "==")
+                    decoded_text = raw_bytes.decode("utf-8", errors="replace")
+                    raw = _gmail_raw_msg(
+                        msg_id=mid,
+                        thread_id=tid,
+                        sender="demo.user@gmail.com",
+                        to="support@anthropic.com",
+                        subject="Refund Request - Claude Pro",
+                        date_hdr="Fri, 16 Oct 2026 10:00:00 +0000",
+                        body_text=decoded_text,
+                        label_ids=["SENT"],
+                    )
+                    outer.add_raw_message(raw)
+                    return _Exec({"id": mid, "threadId": tid})
+
+            class _Threads:
+                def get(self, userId: str, id: str, format: str = "full"):
+                    mids = outer.threads.get(id, [])
+                    return _Exec({"id": id, "messages": [outer.messages[m] for m in mids]})
+
+            class _Users:
+                def messages(self):
+                    return _Messages()
+
+                def threads(self):
+                    return _Threads()
+
+            return _Users()
+
+    fake_api = RealisticGmailApiService()
+    # Seed receipt initially (cancellation email arrives / resides in mailbox for back-search)
+    fake_api.add_raw_message(
+        _gmail_raw_msg(
+            msg_id="gmail-msg-receipt-1",
+            thread_id="gmail-thr-receipt-1",
+            sender="Anthropic <invoice+statements@anthropic.com>",
+            to="demo.user@gmail.com",
+            subject="Your receipt from Anthropic, PBC (Stripe Receipt #INV-CLAUDE-2026-1001)",
+            date_hdr="Thu, 15 Oct 2026 09:12:00 +0000",
+            body_text=(
+                "Receipt from Anthropic, PBC\nPowered by Stripe\n"
+                "Product: Claude Pro Monthly\nInvoice Number: INV-CLAUDE-2026-1001\n"
+                "Amount paid: $20.00 USD\nDate paid: October 15, 2026\n"
+            ),
+            label_ids=["INBOX"],
+        )
+    )
+
+    real_gmail_provider = GmailProvider(service=fake_api)
+    cred_store = CredentialStore(
+        fallback_path=tmp_path / "gmail_sync_creds.json",
+        use_keyring=False,
+    )
+    fastapi_app = create_app(
+        db_path=tmp_path / "gmail_sync.db",
+        mail_provider=real_gmail_provider,
+        cred_store=cred_store,
+    )
+    client = TestClient(fastapi_app)
+
+    # 1) Create case via real GmailProvider.search()
+    c_resp = client.post(
+        "/api/cases",
+        json={"description": "Claude Pro 取消后仍被 Stripe 扣了 $20", "ai_enabled": False},
+    )
+    assert c_resp.status_code == 200
+    case_summary = c_resp.json()
+    case_id = case_summary["id"]
+    assert case_summary["case"]["order_id"] == "INV-CLAUDE-2026-1001"
+    # Evidence permalink must be a real Gmail URL
+    assert any(
+        ev["permalink"] == "https://mail.google.com/mail/u/0/#all/gmail-msg-receipt-1"
+        for ev in case_summary["evidence"]
+    )
+
+    # 2) Prepare & explicitly confirm initial outbound send (establishes primary_thread_id)
+    d_resp = client.post(f"/api/cases/{case_id}/drafts/initial")
+    draft_id = d_resp.json()["draft"]["id"]
+    s_resp = client.post(
+        f"/api/cases/{case_id}/drafts/{draft_id}/send",
+        json={"user_confirmed": True},
+    )
+    assert s_resp.status_code == 200
+    assert s_resp.json()["sent"] is True
+    thread_id = s_resp.json()["thread_id"]
+    assert thread_id.startswith("gmail-thr-")
+
+    # 3) Add cancellation email to mailbox & new inbound support reply to the Gmail thread
+    fake_api.add_raw_message(
+        _gmail_raw_msg(
+            msg_id="gmail-msg-cancel-1",
+            thread_id="gmail-thr-cancel-1",
+            sender="Claude <no-reply@anthropic.com>",
+            to="demo.user@gmail.com",
+            subject="Your Claude Pro subscription has been canceled",
+            date_hdr="Sat, 10 Oct 2026 14:30:00 +0000",
+            body_text=(
+                "This email confirms that your Claude Pro subscription has been canceled as of October 10, 2026.\n"
+                "Cancellation Reference: CANCEL-CLAUDE-2026-1010\n"
+            ),
+            label_ids=["INBOX"],
+        )
+    )
+    fake_api.add_raw_message(
+        _gmail_raw_msg(
+            msg_id="gmail-msg-support-reply-1",
+            thread_id=thread_id,
+            sender="Anthropic Support <support@anthropic.com>",
+            to="demo.user@gmail.com",
+            subject="Re: Refund Request - Claude Pro",
+            date_hdr="Fri, 16 Oct 2026 15:40:00 +0000",
+            body_text=(
+                "Hello, before we approve your refund for $20.00, could you please provide "
+                "your cancellation confirmation reference and Stripe invoice number?"
+            ),
+            label_ids=["INBOX"],
+        )
+    )
+
+    # 4) Poll/sync the real Gmail thread via Web API -> ingests reply, skips SENT msg, auto back-searches!
+    sync_resp = client.post(f"/api/cases/{case_id}/sync-thread")
+    assert sync_resp.status_code == 200
+    sync_data = sync_resp.json()
+    assert sync_data["synced"] is True
+    assert sync_data["thread_id"] == thread_id
+    assert sync_data["new_replies_processed"] == 1
+    assert sync_data["skipped_count"] >= 1  # SENT outbound message skipped
+
+    updated_summary = sync_data["case_summary"]
+    assert updated_summary["case"]["cancellation_ref"] == "CANCEL-CLAUDE-2026-1010"
+    assert any(
+        ev["permalink"] == "https://mail.google.com/mail/u/0/#all/gmail-msg-cancel-1"
+        for ev in updated_summary["evidence"]
+    )
+    latest_draft = updated_summary["drafts"][-1]
+    assert latest_draft["fact_check"]["passed"] is True
+    assert "CANCEL-CLAUDE-2026-1010" in latest_draft["body"]
+
+    # 5) Re-polling the same thread is strictly idempotent (0 new replies processed)
+    draft_count_before = len(updated_summary["drafts"])
+    sync_resp_2 = client.post(f"/api/cases/{case_id}/sync-thread")
+    assert sync_resp_2.status_code == 200
+    assert sync_resp_2.json()["new_replies_processed"] == 0
+    assert len(sync_resp_2.json()["case_summary"]["drafts"]) == draft_count_before

@@ -66,7 +66,12 @@ class ConfirmCandidateRequest(BaseModel):
 
 
 class ConfirmActionRequest(BaseModel):
-    user_confirmed: bool = True
+    user_confirmed: bool = False
+
+
+class SyncThreadRequest(BaseModel):
+    thread_id: str | None = None
+    simulate_ai_failure: str | None = None
 
 
 class PreauthFollowupRequest(BaseModel):
@@ -431,7 +436,8 @@ def create_app(
         draft_id: str,
         req: ConfirmActionRequest | None = None,
     ) -> dict[str, Any]:
-        confirmed = req.user_confirmed if req is not None else True
+        # Fail-closed: require explicit user_confirmed=True
+        confirmed = bool(req.user_confirmed) if req is not None else False
         try:
             result = workflow.confirm_and_send_draft(
                 case_id=case_id,
@@ -531,19 +537,55 @@ def create_app(
             "case_summary": _build_case_summary(db, kb, case_id),
         }
 
+    @app.post("/api/cases/{case_id}/sync-thread")
+    def sync_case_thread(
+        case_id: str,
+        req: SyncThreadRequest | None = None,
+    ) -> dict[str, Any]:
+        thread_id = req.thread_id if req is not None else None
+        simulate_ai_failure = req.simulate_ai_failure if req is not None else None
+        try:
+            result = workflow.sync_thread(
+                case_id=case_id,
+                thread_id=thread_id,
+                simulate_ai_failure=simulate_ai_failure,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        payload = dict(result)
+        payload["case_summary"] = _build_case_summary(db, kb, case_id)
+        return payload
+
     @app.post("/api/cases/{case_id}/chargeback/confirm")
     def confirm_chargeback(
         case_id: str,
         req: ConfirmActionRequest | None = None,
     ) -> dict[str, Any]:
-        confirmed = req.user_confirmed if req is not None else True
+        # Fail-closed: require explicit user_confirmed=True before escalating
+        confirmed = bool(req.user_confirmed) if req is not None else False
+        if not confirmed:
+            summary = _build_case_summary(db, kb, case_id)
+            return {
+                **summary,
+                "escalated": False,
+                "requires_confirmation": True,
+                "detail": "Explicit user_confirmed=true is required to escalate to chargeback.",
+            }
         try:
-            workflow.confirm_chargeback_escalation(case_id, user_confirmed=confirmed)
+            workflow.confirm_chargeback_escalation(case_id, user_confirmed=True)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return _build_case_summary(db, kb, case_id)
+        summary = _build_case_summary(db, kb, case_id)
+        return {
+            **summary,
+            "escalated": True,
+            "requires_confirmation": False,
+        }
 
     # ------------------------------------------------------------------
     # Demo Seeding
