@@ -1778,6 +1778,8 @@ class DisputeWorkflow:
         self,
         now: datetime | None = None,
         skip_case_ids: set[str] | None = None,
+        synced_threads_by_case: dict[str, str] | None = None,
+        eligible_followup_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Execute due, explicitly pre-authorized one-time follow-ups across active cases.
 
@@ -1786,6 +1788,11 @@ class DisputeWorkflow:
         - NEVER sends if due_at > now (not yet due).
         - NEVER sends if an inbound support reply has already been received (cancels reminder instead).
         - NEVER sends if the case's thread sync failed in the current cycle (unknown whether a reply arrived).
+        - When synced_threads_by_case is provided (allowlist from this cycle's sync phase),
+          ONLY executes for cases whose CURRENT primary_thread_id was successfully synced in this cycle.
+        - When eligible_followup_ids is provided (snapshot taken BEFORE this cycle's sync phase),
+          ONLY executes follow-ups that were already authorized before the sync started
+          (newly authorized follow-ups wait for the next cycle's fresh thread sync).
         - Strictly at-most-once via atomic persistent reservation in DispatchService.
         """
         current_time = now or datetime.now(timezone.utc)
@@ -1805,6 +1812,17 @@ class DisputeWorkflow:
                 if not fu.preauth_enabled or fu.preauth_used or fu.status != "scheduled":
                     continue
 
+                if eligible_followup_ids is not None and fu.id not in eligible_followup_ids:
+                    results.append(
+                        {
+                            "case_id": case.id,
+                            "followup_id": fu.id,
+                            "sent": False,
+                            "skipped_reason": "authorized_after_sync_snapshot",
+                        }
+                    )
+                    continue
+
                 if case.id in skipped_sync_set:
                     self._log_event(
                         case.id,
@@ -1821,6 +1839,31 @@ class DisputeWorkflow:
                         }
                     )
                     continue
+
+                # Strict allowlist: only allow follow-up if this exact current thread
+                # was successfully synced during the current poller cycle.
+                if synced_threads_by_case is not None:
+                    synced_tid = synced_threads_by_case.get(case.id)
+                    if not synced_tid:
+                        results.append(
+                            {
+                                "case_id": case.id,
+                                "followup_id": fu.id,
+                                "sent": False,
+                                "skipped_reason": "not_synced_this_cycle",
+                            }
+                        )
+                        continue
+                    if synced_tid != case.primary_thread_id:
+                        results.append(
+                            {
+                                "case_id": case.id,
+                                "followup_id": fu.id,
+                                "sent": False,
+                                "skipped_reason": "thread_changed_since_sync",
+                            }
+                        )
+                        continue
 
                 # If support already replied, do NOT send automatic follow-up; cancel it cleanly.
                 if self._has_received_support_reply(case):

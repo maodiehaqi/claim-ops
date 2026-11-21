@@ -126,25 +126,40 @@ class BackgroundSyncService:
             followup_reports: list[dict[str, Any]] = []
 
             try:
+                # 0. Snapshot already-authorized scheduled follow-ups BEFORE Step 1 sync starts.
+                #    Any new follow-up authorized mid-cycle will wait for the next cycle's fresh sync.
+                eligible_followup_ids: set[str] = set()
+                for c in self.workflow.db.list_cases():
+                    for fu in self.workflow.db.list_followups(c.id):
+                        if fu.preauth_enabled and not fu.preauth_used and fu.status == "scheduled":
+                            eligible_followup_ids.add(fu.id)
+
                 # 1. Sync active threads first so any newly arrived reply is detected
                 #    BEFORE evaluating due pre-authorized follow-ups.
                 thread_reports = self.workflow.sync_all_active_threads(
                     simulate_ai_failure=simulate_ai_failure
                 )
                 failed_sync_case_ids: set[str] = set()
+                synced_threads_by_case: dict[str, str] = {}
                 for rep in thread_reports:
+                    cid = rep.get("case_id")
+                    tid = rep.get("thread_id")
                     if rep.get("error") or not rep.get("synced"):
-                        cid = rep.get("case_id")
                         if cid:
                             failed_sync_case_ids.add(str(cid))
                         if rep.get("error"):
                             errors.append(f"sync[{cid}]: {rep['error']}")
+                    elif cid and tid:
+                        synced_threads_by_case[str(cid)] = str(tid)
 
-                # 2. Execute due, explicitly pre-authorized one-time follow-ups,
-                #    skipping any case whose thread sync failed this cycle (unknown if replied).
+                # 2. Execute due, explicitly pre-authorized one-time follow-ups ONLY for
+                #    follow-ups authorized before Step 1 AND cases whose CURRENT primary_thread_id
+                #    was successfully synced in Step 1.
                 followup_reports = self.workflow.execute_due_preauthorized_followups(
                     now=now,
                     skip_case_ids=failed_sync_case_ids,
+                    synced_threads_by_case=synced_threads_by_case,
+                    eligible_followup_ids=eligible_followup_ids,
                 )
                 for rep in followup_reports:
                     if rep.get("error"):

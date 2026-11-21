@@ -1656,3 +1656,176 @@ def test_15_isolation_db_paths_backend_403_and_sync_failure_skips_followup(tmp_p
     assert "claim_ops.db" in readme_text
     assert "snippet" in readme_text
     assert "不入库" not in readme_text
+
+
+# ---------------------------------------------------------------------------
+# Test 16: Deterministic Regression — Cases Created / Thread-Linked / Changed
+#          After Sync Snapshot MUST NOT Be Swept by Follow-up in Same Cycle
+# ---------------------------------------------------------------------------
+
+
+def test_16_post_snapshot_new_case_or_thread_not_swept_by_followup(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from claim_ops.web.app import create_app
+
+    past_due = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    late_case_holder: dict[str, str] = {}
+
+    class HookedMockMail(MockGmailProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.on_get_thread_once = None
+            self.on_after_get_thread = None
+
+        def get_thread(self, thread_id: str) -> list[EmailMessage]:
+            cb = self.on_get_thread_once
+            if cb is not None:
+                self.on_get_thread_once = None
+                cb(thread_id)
+            msgs = super().get_thread(thread_id)
+            after_cb = self.on_after_get_thread
+            if after_cb is not None and after_cb(thread_id):
+                self.on_after_get_thread = None
+            return msgs
+
+    mail = HookedMockMail()
+    cred_store = CredentialStore(
+        fallback_path=tmp_path / "post_snap_creds.json",
+        use_keyring=False,
+    )
+    app = create_app(
+        db_path=tmp_path / "post_snap.db",
+        mail_provider=mail,
+        cred_store=cred_store,
+        enable_background_sync=False,
+    )
+    wf: DisputeWorkflow = app.state.workflow
+    db: Database = app.state.db
+    poller = app.state.poller
+
+    # Anchor case that is already in the Step 1 snapshot
+    c_anchor = wf.create_case_from_description(
+        "Notion Plus 在 Google Play 上被扣了 $10",
+        ai_enabled=False,
+    )
+    d_anchor = wf.prepare_initial_draft(c_anchor.id)
+    wf.confirm_and_send_draft(c_anchor.id, d_anchor.id, user_confirmed=True)
+
+    # Deterministic hook: during Step 1 (after sync_all_active_threads already snapshotted db.list_cases()),
+    # create a brand-new case, send its initial email, inject an inbound reply on its thread,
+    # and authorize a past-due one-time follow-up.
+    def _create_late_case_mid_cycle(_tid: str) -> None:
+        c_late = wf.create_case_from_description(
+            "Claude Pro 取消续费后仍然被 Stripe 扣了 $20",
+            ai_enabled=False,
+        )
+        d_late = wf.prepare_initial_draft(c_late.id)
+        wf.confirm_and_send_draft(c_late.id, d_late.id, user_confirmed=True)
+        c_late_ref = db.get_case(c_late.id)
+        assert c_late_ref is not None and c_late_ref.primary_thread_id
+        mail.inject_simulated_reply(
+            EmailMessage(
+                id="msg-late-reply-01",
+                thread_id=c_late_ref.primary_thread_id,
+                sender="Anthropic Support <support@anthropic.com>",
+                to="demo.user@gmail.com",
+                subject="Re: Refund Request - Claude Pro",
+                date="2026-10-16T15:40:00Z",
+                body="Please share your cancellation confirmation reference and Stripe invoice ID.",
+                labels=["INBOX"],
+                permalink="mock://mail/msg-late-reply-01",
+                is_simulated=True,
+            ),
+            thread_id=c_late_ref.primary_thread_id,
+        )
+        wf.authorize_one_time_followup(c_late.id, due_at=past_due)
+        late_case_holder["id"] = c_late.id
+
+    mail.on_get_thread_once = _create_late_case_mid_cycle
+
+    # Cycle 1: c_late was NOT in Step 0/1's snapshot -> MUST NOT be swept by Step 2 follow-up!
+    res1 = poller.run_once(trigger="manual")
+    assert res1["ok"] is True
+    assert res1["followups_sent"] == 0
+    late_id = late_case_holder["id"]
+    assert any(
+        r.get("case_id") == late_id
+        and r.get("skipped_reason") in ("not_synced_this_cycle", "authorized_after_sync_snapshot")
+        for r in res1["followup_reports"]
+    )
+    # Only the 2 initial drafts (c_anchor + c_late) were sent; ZERO follow-ups!
+    assert len(mail.sent_messages) == 2
+
+    # Cycle 2: now Step 1 syncs c_late's thread, ingests the reply, and cancels the follow-up!
+    res2 = poller.run_once(trigger="manual")
+    assert res2["ok"] is True
+    assert res2["new_replies_processed"] == 1
+    assert res2["followups_sent"] == 0
+    assert len(mail.sent_messages) == 2
+    late_fus = [f for f in db.list_followups(late_id) if f.preauth_enabled]
+    assert late_fus and late_fus[-1].status == "canceled" and late_fus[-1].preauth_used is False
+
+    # Scenario B: Existing case ALREADY synced in Step 1, then reply arrives + newly authorized mid-cycle ->
+    # MUST NOT fire in the same cycle (authorized_after_sync_snapshot); next cycle ingests reply & cancels!
+    c_anchor_ref = db.get_case(c_anchor.id)
+    assert c_anchor_ref is not None and c_anchor_ref.primary_thread_id
+
+    def _authorize_anchor_mid_cycle(tid: str) -> bool:
+        if tid != c_anchor_ref.primary_thread_id:
+            return False
+        mail.inject_simulated_reply(
+            EmailMessage(
+                id="msg-anchor-midcycle-reply-01",
+                thread_id=c_anchor_ref.primary_thread_id,
+                sender="Notion Support <team@makenotion.com>",
+                to="demo.user@gmail.com",
+                subject="Re: Refund Request - Notion Plus",
+                date="2026-10-20T10:15:00Z",
+                body="Please share your GPA order number and cancellation date.",
+                labels=["INBOX"],
+                permalink="mock://mail/msg-anchor-midcycle-reply-01",
+                is_simulated=True,
+            ),
+            thread_id=c_anchor_ref.primary_thread_id,
+        )
+        wf.authorize_one_time_followup(c_anchor.id, due_at=past_due)
+        return True
+
+    mail.on_after_get_thread = _authorize_anchor_mid_cycle
+    res_b1 = poller.run_once(trigger="manual")
+    assert res_b1["followups_sent"] == 0
+    assert any(
+        r.get("case_id") == c_anchor.id
+        and r.get("skipped_reason") == "authorized_after_sync_snapshot"
+        for r in res_b1["followup_reports"]
+    )
+    assert len(mail.sent_messages) == 2
+
+    res_b2 = poller.run_once(trigger="manual")
+    assert res_b2["followups_sent"] == 0
+    assert len(mail.sent_messages) == 2
+
+    # Scenario C: Existing case whose primary_thread_id changed since Step 1 synced old thread -> MUST skip!
+    c_sw = wf.create_case_from_description(
+        "Notion Plus 在 Google Play 上被扣了 $10",
+        ai_enabled=False,
+    )
+    d_sw = wf.prepare_initial_draft(c_sw.id)
+    wf.confirm_and_send_draft(c_sw.id, d_sw.id, user_confirmed=True)
+    c_sw_ref = db.get_case(c_sw.id)
+    assert c_sw_ref is not None and c_sw_ref.primary_thread_id
+    fu_sw = wf.authorize_one_time_followup(c_sw.id, due_at=past_due)
+    old_tid = c_sw_ref.primary_thread_id
+    db.save_case(c_sw_ref.model_copy(update={"primary_thread_id": "thr-switched-new"}))
+
+    direct_reports = wf.execute_due_preauthorized_followups(
+        synced_threads_by_case={c_sw.id: old_tid},
+        eligible_followup_ids={fu_sw.id},
+    )
+    assert any(
+        r.get("case_id") == c_sw.id and r.get("skipped_reason") == "thread_changed_since_sync"
+        for r in direct_reports
+    )
+    assert len(mail.sent_messages) == 3  # only c_sw initial draft added; ZERO follow-ups!
+    app.state.db.close()
