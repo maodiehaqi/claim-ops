@@ -1777,6 +1777,7 @@ class DisputeWorkflow:
     def execute_due_preauthorized_followups(
         self,
         now: datetime | None = None,
+        skip_case_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Execute due, explicitly pre-authorized one-time follow-ups across active cases.
 
@@ -1784,11 +1785,13 @@ class DisputeWorkflow:
         - NEVER sends if preauth_enabled is False (unauthorized).
         - NEVER sends if due_at > now (not yet due).
         - NEVER sends if an inbound support reply has already been received (cancels reminder instead).
+        - NEVER sends if the case's thread sync failed in the current cycle (unknown whether a reply arrived).
         - Strictly at-most-once via atomic persistent reservation in DispatchService.
         """
         current_time = now or datetime.now(timezone.utc)
         if current_time.tzinfo is None:
             current_time = current_time.replace(tzinfo=timezone.utc)
+        skipped_sync_set = set(skip_case_ids or ())
 
         results: list[dict[str, Any]] = []
         for case in self.db.list_cases():
@@ -1800,6 +1803,23 @@ class DisputeWorkflow:
             followups = self.db.list_followups(case.id)
             for fu in followups:
                 if not fu.preauth_enabled or fu.preauth_used or fu.status != "scheduled":
+                    continue
+
+                if case.id in skipped_sync_set:
+                    self._log_event(
+                        case.id,
+                        "preauth_followup_skipped_sync_error",
+                        "本轮 Gmail 线程同步失败，无法确认客服是否已回信，已跳过本轮到期催办。",
+                        {"followup_id": fu.id},
+                    )
+                    results.append(
+                        {
+                            "case_id": case.id,
+                            "followup_id": fu.id,
+                            "sent": False,
+                            "skipped_reason": "sync_failed_this_cycle",
+                        }
+                    )
                     continue
 
                 # If support already replied, do NOT send automatic follow-up; cancel it cleanly.

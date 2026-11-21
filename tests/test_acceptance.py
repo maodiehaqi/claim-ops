@@ -1538,3 +1538,121 @@ def test_14_chargeback_export_ui_modes_and_readme_cli_parity(tmp_path: Path) -> 
     assert "--credentials" in readme_text
     assert "--real-gmail" in readme_text
     assert "--client-secret" not in readme_text
+
+
+# ---------------------------------------------------------------------------
+# Test 15: Demo vs Real DB Isolation, Formal-Mode 403 Guard,
+#          Skip Due Follow-up on Sync Failure & Honest SQLite Docs
+# ---------------------------------------------------------------------------
+
+
+def test_15_isolation_db_paths_backend_403_and_sync_failure_skips_followup(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from claim_ops.config import DEFAULT_DB_PATH, DEMO_DB_PATH, PROJECT_ROOT
+    from claim_ops.web.app import create_app
+
+    # 1) Default DB path isolation: Mock uses DEMO_DB_PATH, real Gmail preserves DEFAULT_DB_PATH
+    assert DEMO_DB_PATH != DEFAULT_DB_PATH
+    assert DEMO_DB_PATH.name == "claim_ops_demo.db"
+    assert DEFAULT_DB_PATH.name == "claim_ops.db"
+
+    cred_store = CredentialStore(
+        fallback_path=tmp_path / "iso_creds.json",
+        use_keyring=False,
+    )
+    app_demo_default = create_app(
+        mail_provider=MockGmailProvider(),
+        cred_store=cred_store,
+        enable_background_sync=False,
+    )
+    assert Path(app_demo_default.state.db.db_path) == DEMO_DB_PATH
+    app_demo_default.state.db.close()
+
+    app_real_default = create_app(
+        mail_provider=GmailProvider(token_path=tmp_path / "no_token.json"),
+        cred_store=cred_store,
+        enable_background_sync=False,
+    )
+    assert Path(app_real_default.state.db.db_path) == DEFAULT_DB_PATH
+    app_real_default.state.db.close()
+
+    # 2) Formal Gmail mode backend MUST reject /api/demo/seed and /api/cases/*/simulate-reply with 403
+    app_real = create_app(
+        db_path=tmp_path / "real_guard.db",
+        mail_provider=GmailProvider(token_path=tmp_path / "no_token.json"),
+        cred_store=cred_store,
+        enable_background_sync=False,
+    )
+    real_client = TestClient(app_real)
+    seed_resp = real_client.post("/api/demo/seed", json={})
+    assert seed_resp.status_code == 403
+    sim_resp = real_client.post(
+        "/api/cases/case-fake-001/simulate-reply",
+        json={"preset": "claude_request_evidence"},
+    )
+    assert sim_resp.status_code == 403
+    app_real.state.db.close()
+
+    # 3) If a case's Gmail thread sync fails in the current cycle, skip its due preauth follow-up
+    class PerThreadFlakyMail(MockGmailProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.failing_threads: set[str] = set()
+
+        def get_thread(self, thread_id: str) -> list[EmailMessage]:
+            if thread_id in self.failing_threads:
+                raise RuntimeError(f"Gmail API transient error on thread {thread_id}")
+            return super().get_thread(thread_id)
+
+    mail = PerThreadFlakyMail()
+    app_sync = create_app(
+        db_path=tmp_path / "sync_skip.db",
+        mail_provider=mail,
+        cred_store=cred_store,
+        enable_background_sync=False,
+    )
+    wf: DisputeWorkflow = app_sync.state.workflow
+    db: Database = app_sync.state.db
+    poller = app_sync.state.poller
+
+    past_due = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    case = wf.create_case_from_description(
+        "Claude Pro 取消续费后仍然被 Stripe 扣了 $20",
+        ai_enabled=False,
+    )
+    draft = wf.prepare_initial_draft(case.id)
+    wf.confirm_and_send_draft(case.id, draft.id, user_confirmed=True)
+    case = db.get_case(case.id)
+    assert case is not None and case.primary_thread_id
+    wf.authorize_one_time_followup(case.id, due_at=past_due)
+
+    # Mark this case's thread as failing -> poller MUST skip due follow-up (unknown if replied)
+    mail.failing_threads.add(case.primary_thread_id)
+    sent_before = len(mail.sent_messages)
+    res_fail = poller.run_once(trigger="manual")
+    assert res_fail["ok"] is False
+    assert res_fail["followups_sent"] == 0
+    assert len(mail.sent_messages) == sent_before
+    assert any(
+        r.get("skipped_reason") == "sync_failed_this_cycle"
+        for r in res_fail["followup_reports"]
+    )
+    fu_list = [f for f in db.list_followups(case.id) if f.preauth_enabled]
+    assert fu_list and fu_list[-1].preauth_used is False and fu_list[-1].status == "scheduled"
+    assert any(ev.event_type == "preauth_followup_skipped_sync_error" for ev in db.list_events(case.id))
+
+    # Once sync recovers (and no reply arrived), next cycle executes the due follow-up strictly once
+    mail.failing_threads.clear()
+    res_ok = poller.run_once(trigger="manual")
+    assert res_ok["ok"] is True
+    assert res_ok["followups_sent"] == 1
+    assert len(mail.sent_messages) == sent_before + 1
+    app_sync.state.db.close()
+
+    # 4) README accurately describes local SQLite storage (no misleading "不入库" claim)
+    readme_text = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "claim_ops_demo.db" in readme_text
+    assert "claim_ops.db" in readme_text
+    assert "snippet" in readme_text
+    assert "不入库" not in readme_text

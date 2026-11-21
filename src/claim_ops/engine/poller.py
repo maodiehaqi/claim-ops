@@ -131,12 +131,21 @@ class BackgroundSyncService:
                 thread_reports = self.workflow.sync_all_active_threads(
                     simulate_ai_failure=simulate_ai_failure
                 )
+                failed_sync_case_ids: set[str] = set()
                 for rep in thread_reports:
-                    if rep.get("error"):
-                        errors.append(f"sync[{rep.get('case_id')}]: {rep['error']}")
+                    if rep.get("error") or not rep.get("synced"):
+                        cid = rep.get("case_id")
+                        if cid:
+                            failed_sync_case_ids.add(str(cid))
+                        if rep.get("error"):
+                            errors.append(f"sync[{cid}]: {rep['error']}")
 
-                # 2. Execute due, explicitly pre-authorized one-time follow-ups
-                followup_reports = self.workflow.execute_due_preauthorized_followups(now=now)
+                # 2. Execute due, explicitly pre-authorized one-time follow-ups,
+                #    skipping any case whose thread sync failed this cycle (unknown if replied).
+                followup_reports = self.workflow.execute_due_preauthorized_followups(
+                    now=now,
+                    skip_case_ids=failed_sync_case_ids,
+                )
                 for rep in followup_reports:
                     if rep.get("error"):
                         errors.append(f"followup[{rep.get('case_id')}]: {rep['error']}")

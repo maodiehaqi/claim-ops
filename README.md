@@ -63,13 +63,13 @@ python -m claim_ops demo
 
 ### 3. 启动本地 Web 控制台（测试演示模式 vs 正式 Gmail 模式）
 
-- **测试演示模式（默认，使用模拟邮箱 `demo_data/mock_mailbox.json`，不外发真实邮件）**：
+- **测试演示模式（默认，使用模拟邮箱 `demo_data/mock_mailbox.json` 与独立演示库 `data/claim_ops_demo.db`，不外发真实邮件）**：
 
 ```bash
 python -m claim_ops serve
 ```
 
-- **正式真实 Gmail 模式（连接已授权的个人 Gmail 邮箱）**：
+- **正式真实 Gmail 模式（连接已授权的个人 Gmail 邮箱，默认使用独立正式库 `data/claim_ops.db`，保留已有真实案件，后端禁用 `/api/demo/seed` 与 `/api/cases/*/simulate-reply` 假邮件接口）**：
 
 ```bash
 python -m claim_ops serve --real-gmail
@@ -113,10 +113,10 @@ python -m claim_ops serve --real-gmail
 
 命令将拉起本地浏览器完成 OAuth 授权，并将刷新令牌安全保存在本地用户目录（`~/.claim-ops/gmail_token.json`）。可通过 `--token /custom/path/gmail_token.json` 自定义令牌路径。
 
-### 3. 隐私与数据边界声明
+### 3. 隐私与本地数据存储说明
 
-- **个人邮件仅在本地处理，不入库、不上传开源仓库**：`.gitignore` 已屏蔽所有 `client_secret.json`、令牌文件及本地 SQLite 数据库。
-- 邮件原文仅在你的本机内存中解析；在「纯规则模式」下，**不会向任何第三方模型或外部服务器发送任何邮件内容**。
+- **本地 SQLite 实际存储范围**：为支持案件持久化追踪、时间线溯源、幂等发信防重与人工介入审计，本机 SQLite 数据库（正式模式默认 `data/claim_ops.db`，演示模式独立为 `data/claim_ops_demo.db`）会保存：案件状态与提取出的结构化账单/取消字段、关联邮件的元数据（`email_id`、`thread_id`、发件人、主题、日期、Gmail 链接）与**简短正文摘要（`snippet`）**、生成/已发送草稿、跟进提醒及事件审计记录。系统不会整箱镜像你的 Gmail 邮箱。
+- **不进入 Git 仓库、不默认上传云端**：`.gitignore` 已屏蔽所有 `data/`、`*.db`、`client_secret.json` 与 OAuth 令牌文件；在「纯规则模式」下，**不会向任何第三方模型或外部服务器发送任何邮件摘要或案件记录**。
 
 ---
 

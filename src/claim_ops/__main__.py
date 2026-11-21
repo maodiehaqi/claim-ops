@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from claim_ops.ai.service import AIService, DATA_TRANSMISSION_NOTICE
+from claim_ops.config import DEFAULT_DB_PATH, DEMO_DB_PATH
 from claim_ops.db import Database
 from claim_ops.engine.workflow import DisputeWorkflow
 from claim_ops.knowledge.loader import KnowledgeBase
@@ -28,6 +29,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             token_path=args.token or DEFAULT_TOKEN_PATH,
             client_secrets_path=args.credentials,
         )
+        resolved_db = Path(args.db) if args.db else DEFAULT_DB_PATH
         mode_label = "Real Gmail API (OAuth)"
         if not mail_provider.is_authorized():
             print(
@@ -36,10 +38,11 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             )
     else:
         mail_provider = MockGmailProvider()
+        resolved_db = Path(args.db) if args.db else DEMO_DB_PATH
         mode_label = "Mock Demo Mailbox (demo_data/mock_mailbox.json)"
 
     app = create_app(
-        db_path=args.db,
+        db_path=resolved_db,
         mail_provider=mail_provider,
         sync_interval_seconds=args.sync_interval,
         enable_background_sync=not args.no_background_sync,
@@ -49,7 +52,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         if not args.no_background_sync
         else "后台自动同步: 已关闭（仅手动同步）"
     )
-    print(f"ClaimOps Web UI starting on http://{args.host}:{args.port} [{mode_label} | {sync_label}]")
+    print(
+        f"ClaimOps Web UI starting on http://{args.host}:{args.port} "
+        f"[{mode_label} | DB: {resolved_db} | {sync_label}]"
+    )
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
 

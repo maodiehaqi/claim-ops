@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from claim_ops.ai.service import AIService, DATA_TRANSMISSION_NOTICE
 from claim_ops.channels.google_play import GooglePlayRouter
 from claim_ops.channels.stripe import StripeRouter
-from claim_ops.config import DEFAULT_DB_PATH
+from claim_ops.config import DEFAULT_DB_PATH, DEMO_DB_PATH
 from claim_ops.db import Database
 from claim_ops.engine.poller import BackgroundSyncService
 from claim_ops.engine.workflow import DisputeWorkflow
@@ -262,9 +262,10 @@ def create_app(
     enable_background_sync: bool = True,
 ) -> FastAPI:
     """Create and wire the ClaimOps FastAPI application."""
-    db = Database(db_path if db_path is not None else DEFAULT_DB_PATH)
-    kb = KnowledgeBase()
     mail: MailProvider = mail_provider if mail_provider is not None else MockGmailProvider()
+    default_path = DEMO_DB_PATH if isinstance(mail, MockGmailProvider) else DEFAULT_DB_PATH
+    db = Database(db_path if db_path is not None else default_path)
+    kb = KnowledgeBase()
     store = cred_store if cred_store is not None else (
         ai_service.cred_store if ai_service is not None else CredentialStore()
     )
@@ -335,6 +336,7 @@ def create_app(
             "gmail_authenticated": gmail_auth,
             "mock_mode": is_mock,
             "mail_provider": type(mail).__name__,
+            "db_path": str(db.db_path),
             "ai_key_configured": store.has_api_key(),
             "ai_consent_granted": store.has_ai_consent(),
             "ai_provider_config": safe_cfg,
@@ -512,6 +514,11 @@ def create_app(
 
     @app.post("/api/cases/{case_id}/simulate-reply")
     def simulate_reply(case_id: str, req: SimulateReplyRequest) -> dict[str, Any]:
+        if not isinstance(mail, MockGmailProvider):
+            raise HTTPException(
+                status_code=403,
+                detail="Simulated replies are disabled in real Gmail mode.",
+            )
         case = db.get_case(case_id)
         if case is None:
             raise HTTPException(status_code=404, detail=f"Case '{case_id}' not found.")
@@ -656,6 +663,11 @@ def create_app(
 
     @app.post("/api/demo/seed")
     def seed_demo_cases(req: DemoSeedRequest | None = None) -> dict[str, Any]:
+        if not isinstance(mail, MockGmailProvider):
+            raise HTTPException(
+                status_code=403,
+                detail="Demo seeding is disabled in real Gmail mode.",
+            )
         ai_enabled = req.ai_enabled if req is not None else False
         force = req.force if req is not None else False
 
