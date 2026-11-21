@@ -1,0 +1,51 @@
+{
+  "schema_version": "1.0",
+  "last_updated": "2026-11-21",
+  "playbooks": {
+    "request_evidence": {
+      "label": "客服索要补充材料",
+      "description": "客服要求提供订单号、取消确认记录、发票/收据或扣款日期等补充材料。",
+      "auto_action": "auto_back_search_mailbox",
+      "requires_user_confirmation": false,
+      "confirmation_trigger": "仅当需要提交新的敏感材料（如银行卡后四位/账单截图/身份证明）或变更收件人时，才需用户确认。",
+      "recommended_next_step": "自动回查邮箱补充缺失的收据/取消确认/订单号，核对事实后生成下一轮回复草稿。",
+      "verified_at": "2026-11-21"
+    },
+    "refusal": {
+      "label": "客服拒绝退款",
+      "description": "客服以超过退款期限、订阅条款不可退或未查到取消记录为由拒绝退款。",
+      "auto_action": "prepare_escalation_options",
+      "requires_user_confirmation": true,
+      "confirmation_trigger": "升级主管复核、转平台申诉或发起银行拒付（Chargeback）前必须由用户确认。",
+      "recommended_next_step": "1) 核对取消时间戳与扣款时间戳是否存在事实冲突并再次书面申诉；2) 若商家坚持拒绝，整理完整证据链后由用户决定是否发起发卡行争议（Chargeback）。",
+      "verified_at": "2026-11-21"
+    },
+    "redirect": {
+      "label": "客服转介至其他处理方",
+      "description": "例如商家要求找 Google Play/Stripe，或平台要求找应用开发者。",
+      "auto_action": "prepare_redirect_draft",
+      "requires_user_confirmation": true,
+      "confirmation_trigger": "变更收件人或切换到新处理方渠道前，必须由用户确认。",
+      "recommended_next_step": "核对规则库确认实际责任方，向用户展示新收件人/官方入口及草稿，经确认后再发送。",
+      "verified_at": "2026-11-21"
+    },
+    "promise_refund": {
+      "label": "客服承诺退款/正在处理",
+      "description": "客服明确确认已批准全额退款并说明预计到账工作日（通常 5-10 个工作日）。",
+      "auto_action": "record_refund_approved_and_set_settlement_reminder",
+      "requires_user_confirmation": false,
+      "confirmation_trigger": "无需对外发信；将「退款获批」标记为已确认，并设置「实际到账」核查提醒。",
+      "recommended_next_step": "记录退款获批时间与金额，提醒用户在 5-10 个工作日后核对银行/支付账户是否实际到账；逾期未到账再跟进。",
+      "verified_at": "2026-11-21"
+    },
+    "partial_refund_offer": {
+      "label": "客服提出部分退款或代金券方案",
+      "description": "客服提出按剩余天数折算退款、退还 50% 或提供账号 Credit 替代原路退款。",
+      "auto_action": "await_user_decision",
+      "requires_user_confirmation": true,
+      "confirmation_trigger": "接受部分退款方案、要求全额退款反驳或升级银行争议，必须由用户亲自确认。",
+      "recommended_next_step": "向用户清晰对比争议总额与部分退款方案，由用户选择接受或坚持全额退款。",
+      "verified_at": "2026-11-21"
+    }
+  }
+}

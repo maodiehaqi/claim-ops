@@ -1,0 +1,785 @@
+"""Comprehensive acceptance test suite for ClaimOps.
+
+Covers all 6 core acceptance criteria, Chargeback escalation confirmation,
+separate milestone tracking, and FastAPI web API smoke tests.
+All tests run completely offline and deterministically.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from claim_ops.ai.service import AIService
+from claim_ops.channels.google_play import GooglePlayRouter
+from claim_ops.channels.stripe import StripeRouter
+from claim_ops.db import Database
+from claim_ops.engine.fact_checker import FactChecker
+from claim_ops.engine.workflow import DisputeWorkflow
+from claim_ops.knowledge.loader import KnowledgeBase
+from claim_ops.mail.base import MailProvider
+from claim_ops.mail.gmail_provider import GmailProvider
+from claim_ops.mail.mock_provider import MockGmailProvider
+from claim_ops.models import (
+    CaseStatus,
+    Channel,
+    DraftMessage,
+    EmailMessage,
+    SupportIntent,
+)
+from claim_ops.security.credentials import CredentialStore
+
+
+# ---------------------------------------------------------------------------
+# Helpers & Fixtures
+# ---------------------------------------------------------------------------
+
+
+def _b64url(text: str) -> str:
+    return base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def _make_offline_ai_transport() -> httpx.MockTransport:
+    """Deterministic OpenAI-compatible HTTP transport for offline AI tests."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        messages = body.get("messages", [])
+        system_msg = (messages[0].get("content", "") if len(messages) > 0 else "").lower()
+        user_content = messages[1].get("content", "{}") if len(messages) > 1 else "{}"
+        try:
+            payload = json.loads(user_content)
+        except json.JSONDecodeError:
+            payload = {}
+
+        if "support-reply analyzer" in system_msg or "support_reply" in payload:
+            reply_body = str((payload.get("support_reply") or {}).get("body", "")).lower()
+            if any(
+                kw in reply_body
+                for kw in ("cancellation", "invoice", "gpa", "provide", "confirm")
+            ):
+                ai_json = {
+                    "intent": SupportIntent.REQUEST_EVIDENCE.value,
+                    "requested_items": [
+                        "cancellation_confirmation",
+                        "order_id",
+                        "charge_date",
+                    ],
+                    "search_queries": ["cancel", "canceled", "cancellation"],
+                    "offered_amount": None,
+                    "redirect_target": None,
+                    "summary": "客服要求提供取消确认编号、扣款日期及订单/发票号以核验退款资格。",
+                }
+            elif "approved a full refund" in reply_body:
+                ai_json = {
+                    "intent": SupportIntent.PROMISE_REFUND.value,
+                    "requested_items": [],
+                    "search_queries": [],
+                    "offered_amount": (payload.get("case") or {}).get("amount"),
+                    "redirect_target": None,
+                    "summary": "客服已批准全额退款，预计 5-10 个工作日原路退回。",
+                }
+            else:
+                ai_json = {
+                    "intent": SupportIntent.OTHER.value,
+                    "requested_items": [],
+                    "search_queries": [],
+                    "offered_amount": None,
+                    "redirect_target": None,
+                    "summary": "收到客服一般性回复。",
+                }
+        elif "verified_facts" in payload or "drafting a customer support message" in system_msg:
+            facts = payload.get("verified_facts") or {}
+            merchant = facts.get("merchant") or "Support Team"
+            order_id = facts.get("order_id") or ""
+            amount = facts.get("amount")
+            currency = facts.get("currency") or "USD"
+            charge_date = facts.get("charge_date") or ""
+            cancel_ref = facts.get("cancellation_ref") or ""
+            cancel_date = facts.get("cancellation_date") or ""
+
+            amount_str = f"${amount:.2f} {currency}" if isinstance(amount, (int, float)) else ""
+            lines = [
+                f"Hello {merchant} Support,",
+                "",
+                "Thank you for your reply. As requested, here are the verified details for my refund request:",
+            ]
+            if order_id:
+                lines.append(f"- Order / Invoice ID: {order_id}")
+            if amount_str:
+                lines.append(f"- Amount Charged: {amount_str}")
+            if charge_date:
+                lines.append(f"- Charge Date: {charge_date}")
+            if cancel_ref:
+                lines.append(f"- Cancellation Reference: {cancel_ref}")
+            if cancel_date:
+                lines.append(f"- Cancellation Date: {cancel_date}")
+            lines.extend(
+                [
+                    "",
+                    "Please verify these records and process a full refund to my original payment method.",
+                    "Thank you.",
+                ]
+            )
+            latest_subject = (payload.get("latest_support_reply") or {}).get("subject") or ""
+            subject = (
+                latest_subject
+                if latest_subject.lower().startswith("re:")
+                else f"Re: {latest_subject or f'Refund Request ({order_id})'}"
+            )
+            ai_json = {
+                "subject": subject,
+                "body": "\n".join(lines),
+                "summary": "已附带核验后的订单号、金额、扣款日期及取消确认号生成下一轮回复。",
+            }
+        else:
+            ai_json = {
+                "merchant": None,
+                "channel_hint": "unknown",
+                "dispute_type": "charged_after_cancel",
+                "amount": None,
+                "currency": "USD",
+                "charge_date": None,
+                "order_id": None,
+                "summary": "Parsed dispute description.",
+            }
+
+        return httpx.Response(
+            status_code=200,
+            json={
+                "id": "chatcmpl-test-001",
+                "object": "chat.completion",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": json.dumps(ai_json, ensure_ascii=False),
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    return httpx.MockTransport(handler)
+
+
+@pytest.fixture
+def env(tmp_path: Path):
+    """Isolated database, mock mailbox, and knowledge base for each test."""
+    db = Database(tmp_path / "test_claim_ops.db")
+    mail = MockGmailProvider()
+    kb = KnowledgeBase()
+    yield db, mail, kb
+    db.close()
+
+
+def _extract_draft_from_result(result: dict[str, Any], db: Database, case_id: str) -> DraftMessage | None:
+    """Locate the newly generated draft either in the workflow result or database."""
+    for key in ("draft", "next_draft", "reply_draft"):
+        val = result.get(key)
+        if isinstance(val, DraftMessage):
+            return val
+        if isinstance(val, dict) and "id" in val and "body" in val:
+            return DraftMessage.model_validate(val)
+    drafts = db.list_drafts(case_id)
+    return drafts[-1] if drafts else None
+
+
+# ---------------------------------------------------------------------------
+# Test 1: Real Gmail Provider structure & permalink + MockGmailProvider parity
+# ---------------------------------------------------------------------------
+
+
+def test_1_gmail_provider_structure_and_permalink(tmp_path: Path) -> None:
+    gmail = GmailProvider(token_path=tmp_path / "nonexistent_token.json")
+    assert isinstance(gmail, MailProvider)
+
+    # Permalink format must follow Gmail web URL structure
+    msg_id = "18f2a9c4b001"
+    assert gmail.get_permalink(msg_id) == f"https://mail.google.com/mail/u/0/#all/{msg_id}"
+
+    # Verify parsing of a realistic Gmail API v1 multipart message payload
+    raw_gmail_msg = {
+        "id": msg_id,
+        "threadId": "18f2a9c40000",
+        "labelIds": ["INBOX", "IMPORTANT"],
+        "internalDate": "1760519520000",
+        "payload": {
+            "mimeType": "multipart/mixed",
+            "headers": [
+                {"name": "From", "value": "Anthropic <invoice+statements@anthropic.com>"},
+                {"name": "To", "value": "user@gmail.com"},
+                {"name": "Subject", "value": "Your receipt from Anthropic, PBC"},
+                {"name": "Date", "value": "Thu, 15 Oct 2026 09:12:00 +0000"},
+            ],
+            "parts": [
+                {
+                    "mimeType": "text/plain",
+                    "body": {
+                        "data": _b64url(
+                            "Invoice Number: INV-CLAUDE-2026-1001\nAmount paid: $20.00 USD"
+                        )
+                    },
+                },
+                {
+                    "mimeType": "application/pdf",
+                    "filename": "INV-CLAUDE-2026-1001.pdf",
+                    "body": {"attachmentId": "ANGjdJ8test"},
+                },
+            ],
+        },
+    }
+    parsed = gmail._parse_gmail_message(raw_gmail_msg)
+    assert isinstance(parsed, EmailMessage)
+    assert parsed.id == msg_id
+    assert parsed.thread_id == "18f2a9c40000"
+    assert parsed.sender == "Anthropic <invoice+statements@anthropic.com>"
+    assert parsed.to == "user@gmail.com"
+    assert parsed.subject == "Your receipt from Anthropic, PBC"
+    assert "INV-CLAUDE-2026-1001" in parsed.body
+    assert parsed.attachments == ["INV-CLAUDE-2026-1001.pdf"]
+    assert parsed.labels == ["INBOX", "IMPORTANT"]
+    assert parsed.permalink == f"https://mail.google.com/mail/u/0/#all/{msg_id}"
+    assert parsed.is_simulated is False
+
+    # Verify HTML fallback when text/plain is absent
+    raw_html_only = {
+        "id": "18f2a9c4b002",
+        "threadId": "18f2a9c40002",
+        "labelIds": ["INBOX"],
+        "payload": {
+            "mimeType": "text/html",
+            "headers": [
+                {"name": "From", "value": "Google Play <googleplay-noreply@google.com>"},
+                {"name": "To", "value": "user@gmail.com"},
+                {"name": "Subject", "value": "Google Play Receipt"},
+                {"name": "Date", "value": "Sun, 18 Oct 2026 08:05:00 +0000"},
+            ],
+            "body": {
+                "data": _b64url("<p>Order number: GPA.3341-8829-1042-55109</p><p>$10.00 USD</p>")
+            },
+        },
+    }
+    parsed_html = gmail._parse_gmail_message(raw_html_only)
+    assert "GPA.3341-8829-1042-55109" in parsed_html.body
+    assert "<p>" not in parsed_html.body
+    assert parsed_html.permalink == "https://mail.google.com/mail/u/0/#all/18f2a9c4b002"
+
+    # Verify MockGmailProvider parity with MailProvider & GmailProvider interface
+    mock = MockGmailProvider()
+    assert isinstance(mock, MailProvider)
+    for method_name in ("search", "get_message", "get_thread", "send_email", "get_permalink"):
+        assert callable(getattr(gmail, method_name))
+        assert callable(getattr(mock, method_name))
+
+    claude_msgs = mock.search("Claude")
+    assert len(claude_msgs) >= 1
+    assert all(m.is_simulated is True for m in claude_msgs)
+    assert all(m.permalink == mock.get_permalink(m.id) for m in claude_msgs)
+
+    fetched = mock.get_message("msg-claude-receipt-01")
+    assert fetched is not None
+    assert fetched.id == "msg-claude-receipt-01"
+
+    thread = mock.get_thread("thr-claude-001")
+    assert len(thread) >= 1
+
+    sent = mock.send_email(
+        to="support@anthropic.com",
+        subject="Test Refund",
+        body="Please refund.",
+        thread_id="thr-claude-001",
+    )
+    assert sent.is_simulated is True
+    assert sent.permalink == mock.get_permalink(sent.id)
+    assert len(mock.sent_messages) == 1
+
+
+# ---------------------------------------------------------------------------
+# Test 2: Rule-Only / No API Key (Google Play + Stripe)
+# ---------------------------------------------------------------------------
+
+
+def test_2_rule_only_no_api_key_both_channels(env) -> None:
+    db, mail, kb = env
+    workflow = DisputeWorkflow(db=db, mail=mail, kb=kb, ai_service=None)
+
+    # --- Channel A: Google Play (Notion Plus) ---
+    gp_case = workflow.create_case_from_description(
+        "我之前取消了 Google Play 上的 Notion Plus 订阅，但 10 月 18 日还是被扣了 $10，请帮我维权退款。",
+        ai_enabled=False,
+    )
+    assert gp_case.channel == Channel.GOOGLE_PLAY
+    assert "notion" in gp_case.merchant.lower()
+    assert gp_case.order_id == "GPA.3341-8829-1042-55109"
+    assert gp_case.amount == pytest.approx(10.0)
+    assert gp_case.charge_date is not None and "2026-10-18" in gp_case.charge_date
+
+    gp_evidence = db.get_evidence(gp_case.id)
+    assert len(gp_evidence) >= 1
+    assert all(ev.permalink and ev.permalink == mail.get_permalink(ev.email_id) for ev in gp_evidence)
+
+    gp_portal = GooglePlayRouter.recommend_portal(
+        charge_date=gp_case.charge_date,
+        merchant_key=gp_case.merchant_key or "notion",
+        kb=kb,
+    )
+    assert gp_portal.portal_url.startswith("https://")
+    assert gp_portal.policy_url.startswith("https://")
+    assert gp_portal.verified_at
+
+    gp_draft = workflow.prepare_initial_draft(gp_case.id)
+    assert gp_draft.fact_check.passed is True
+    assert gp_draft.generated_by == "rules"
+    assert "GPA.3341-8829-1042-55109" in gp_draft.body
+    assert "10" in gp_draft.body
+
+    workflow.confirm_and_send_draft(gp_case.id, gp_draft.id, user_confirmed=True)
+    gp_followups = db.list_followups(gp_case.id)
+    assert len(gp_followups) >= 1
+    assert any(f.status == "scheduled" and f.due_at for f in gp_followups)
+
+    # --- Channel B: Stripe (Claude Pro) ---
+    stripe_case = workflow.create_case_from_description(
+        "我在 10 月 10 日已经取消了 Claude Pro，但 10 月 15 日依然通过 Stripe 被扣款 $20，要求全额退款。",
+        ai_enabled=False,
+    )
+    assert stripe_case.channel == Channel.STRIPE
+    assert "claude" in stripe_case.merchant.lower() or "anthropic" in stripe_case.merchant.lower()
+    assert stripe_case.order_id == "INV-CLAUDE-2026-1001"
+    assert stripe_case.amount == pytest.approx(20.0)
+    assert stripe_case.charge_date is not None and "2026-10-15" in stripe_case.charge_date
+
+    stripe_evidence = db.get_evidence(stripe_case.id)
+    assert len(stripe_evidence) >= 1
+    assert all(
+        ev.permalink and ev.permalink == mail.get_permalink(ev.email_id)
+        for ev in stripe_evidence
+    )
+
+    stripe_portal = StripeRouter.recommend_portal(
+        merchant_key=stripe_case.merchant_key or "anthropic_claude",
+        merchant_name=stripe_case.merchant,
+        kb=kb,
+    )
+    assert stripe_portal.portal_url.startswith("https://")
+    assert stripe_portal.policy_url.startswith("https://")
+    assert stripe_portal.verified_at
+    assert stripe_portal.support_email == "support@anthropic.com"
+
+    stripe_draft = workflow.prepare_initial_draft(stripe_case.id)
+    assert stripe_draft.fact_check.passed is True
+    assert stripe_draft.generated_by == "rules"
+    assert "INV-CLAUDE-2026-1001" in stripe_draft.body
+    assert "20" in stripe_draft.body
+
+    workflow.confirm_and_send_draft(stripe_case.id, stripe_draft.id, user_confirmed=True)
+    stripe_followups = db.list_followups(stripe_case.id)
+    assert len(stripe_followups) >= 1
+    assert any(f.status == "scheduled" and f.due_at for f in stripe_followups)
+
+
+# ---------------------------------------------------------------------------
+# Test 3: AI-Enabled Multi-Turn + Auto Evidence Back-Search (Both Channels)
+# ---------------------------------------------------------------------------
+
+
+def test_3_ai_enabled_multi_turn_and_auto_evidence_back_search(tmp_path: Path, env) -> None:
+    db, mail, kb = env
+    cred_store = CredentialStore(
+        fallback_path=tmp_path / "creds.json",
+        use_keyring=False,
+    )
+    cred_store.set_llm_config(
+        api_key="sk-test-offline-key-1234567890",
+        base_url="https://api.example.invalid/v1",
+        model="gpt-4o-mini",
+    )
+    cred_store.set_ai_consent(True)
+
+    ai_service = AIService(
+        cred_store=cred_store,
+        mock_transport=_make_offline_ai_transport(),
+    )
+    workflow = DisputeWorkflow(db=db, mail=mail, kb=kb, ai_service=ai_service)
+
+    scenarios = [
+        (
+            "Stripe Claude Pro",
+            "Claude Pro 取消续费后仍然被 Stripe 扣了 $20",
+            "claude_request_evidence",
+            "msg-claude-cancel-01",
+            "CANCEL-CLAUDE-2026-1010",
+            "INV-CLAUDE-2026-1001",
+            20.0,
+        ),
+        (
+            "Google Play Notion Plus",
+            "Google Play 上的 Notion Plus 取消后仍被扣了 $10",
+            "notion_gp_request_evidence",
+            "msg-gp-notion-cancel-01",
+            "GP-CANCEL-77412",
+            "GPA.3341-8829-1042-55109",
+            10.0,
+        ),
+    ]
+
+    for (
+        label,
+        description,
+        reply_key,
+        cancel_email_id,
+        expected_cancel_ref,
+        expected_order_id,
+        expected_amount,
+    ) in scenarios:
+        # Temporarily withhold the cancellation email during initial intake so we
+        # strictly prove that receiving `request_evidence` triggers automatic
+        # mailbox back-search without any manual user intervention.
+        saved_cancel_msg = mail._messages.pop(cancel_email_id)
+        try:
+            case = workflow.create_case_from_description(description, ai_enabled=True)
+            initial_evidence_ids = {ev.email_id for ev in db.get_evidence(case.id)}
+            assert cancel_email_id not in initial_evidence_ids, label
+
+            draft1 = workflow.prepare_initial_draft(case.id)
+            workflow.confirm_and_send_draft(case.id, draft1.id, user_confirmed=True)
+        finally:
+            # Restore cancellation email into the mailbox before support asks for it
+            mail._messages[cancel_email_id] = saved_cancel_msg
+
+        # Inject simulated support reply asking for cancellation confirmation & order details
+        support_reply = mail.inject_simulated_reply(reply_key, thread_id=case.primary_thread_id)
+        result = workflow.sync_and_process_reply(case.id, support_reply)
+
+        # Verify request_evidence intent recognized
+        intent_val = result.get("intent")
+        if hasattr(intent_val, "value"):
+            intent_val = intent_val.value
+        assert intent_val == SupportIntent.REQUEST_EVIDENCE.value, f"{label}: {result}"
+
+        # Verify automatic back-search attached the cancellation email & extracted cancel ref
+        evidence_after = db.get_evidence(case.id)
+        evidence_email_ids = {ev.email_id for ev in evidence_after}
+        assert cancel_email_id in evidence_email_ids, (
+            f"{label}: expected auto back-search to attach {cancel_email_id}, got {evidence_email_ids}"
+        )
+
+        refreshed_case = db.get_case(case.id)
+        assert refreshed_case is not None
+        assert refreshed_case.cancellation_ref == expected_cancel_ref
+
+        # Verify next-round draft includes verified facts and passes FactChecker
+        next_draft = _extract_draft_from_result(result, db, case.id)
+        assert next_draft is not None, f"{label}: expected next-round draft"
+        assert next_draft.id != draft1.id
+        assert next_draft.fact_check.passed is True
+        assert expected_order_id in next_draft.body
+        assert expected_cancel_ref in next_draft.body
+        assert f"{int(expected_amount)}" in next_draft.body
+
+        # Independently re-verify with FactChecker
+        fc_result = FactChecker.verify_draft(refreshed_case, next_draft.body, evidence_after)
+        assert fc_result.passed is True, f"{label}: mismatches={fc_result.mismatches}"
+
+
+# ---------------------------------------------------------------------------
+# Test 4: Ambiguous Orders (Cursor 2 nearby $20 charges)
+# ---------------------------------------------------------------------------
+
+
+def test_4_ambiguous_orders_disambiguation(env) -> None:
+    db, mail, kb = env
+    workflow = DisputeWorkflow(db=db, mail=mail, kb=kb, ai_service=None)
+
+    case = workflow.create_case_from_description(
+        "Cursor Pro 最近被扣了 $20，帮我查一下账单并申请退款。",
+        ai_enabled=False,
+    )
+    assert case.status == CaseStatus.NEEDS_DISAMBIGUATION
+
+    candidates = db.get_candidates(case.id)
+    assert len(candidates) == 2
+    order_ids = {c.order_id for c in candidates}
+    assert order_ids == {"INV-CURSOR-8801", "INV-CURSOR-8802"}
+    for cand in candidates:
+        assert cand.amount == pytest.approx(20.0)
+        assert len(cand.match_reasons) >= 1 or len(cand.conflicts) >= 1
+
+    # Outbound draft preparation MUST be blocked until user confirms a candidate
+    with pytest.raises((ValueError, RuntimeError)):
+        workflow.prepare_initial_draft(case.id)
+
+    # Confirm the Oct 16 charge (INV-CURSOR-8802)
+    chosen = next(c for c in candidates if c.order_id == "INV-CURSOR-8802")
+    confirmed_case = workflow.confirm_candidate_order(case.id, chosen.id)
+    assert confirmed_case.status != CaseStatus.NEEDS_DISAMBIGUATION
+    assert confirmed_case.order_id == "INV-CURSOR-8802"
+    assert confirmed_case.amount == pytest.approx(20.0)
+
+    # Now workflow proceeds and generates a valid draft
+    draft = workflow.prepare_initial_draft(case.id)
+    assert draft.fact_check.passed is True
+    assert "INV-CURSOR-8802" in draft.body
+
+
+# ---------------------------------------------------------------------------
+# Test 5: Confirmation & Idempotent Retry
+# ---------------------------------------------------------------------------
+
+
+def test_5_confirmation_and_idempotent_retry(env) -> None:
+    db, mail, kb = env
+    workflow = DisputeWorkflow(db=db, mail=mail, kb=kb, ai_service=None)
+
+    case = workflow.create_case_from_description(
+        "Claude Pro 取消续费后仍然被 Stripe 扣了 $20",
+        ai_enabled=False,
+    )
+
+    # 1) First outbound draft requires confirmation & exposes recipient/subject/body/attachments
+    draft = workflow.prepare_initial_draft(case.id)
+    assert draft.requires_confirmation is True
+    assert draft.recipient == "support@anthropic.com"
+    assert draft.subject
+    assert draft.body
+    assert isinstance(draft.attachments, list)
+
+    # Without confirmation -> nothing sent
+    unconfirmed_res = workflow.confirm_and_send_draft(case.id, draft.id, user_confirmed=False)
+    assert len(mail.sent_messages) == 0
+    assert unconfirmed_res.get("sent") is False or unconfirmed_res.get("status") != "sent"
+
+    # With confirmation -> sends exactly once
+    workflow.confirm_and_send_draft(case.id, draft.id, user_confirmed=True)
+    assert len(mail.sent_messages) == 1
+
+    # Retrying confirm_and_send_draft on the same draft must be idempotent
+    workflow.confirm_and_send_draft(case.id, draft.id, user_confirmed=True)
+    assert len(mail.sent_messages) == 1
+
+    # 2) One-time pre-authorized follow-up sends EXACTLY ONCE even when retried
+    reminder = workflow.authorize_one_time_followup(case.id)
+    assert reminder.preauth_enabled is True
+
+    res1 = workflow.execute_preauthorized_followup(case.id)
+    assert len(mail.sent_messages) == 2
+    assert res1.get("sent") is True or res1.get("executed") is True or res1.get("status") == "sent"
+
+    # Re-executing multiple times must NOT send again
+    workflow.execute_preauthorized_followup(case.id)
+    workflow.execute_preauthorized_followup(case.id)
+    assert len(mail.sent_messages) == 2
+
+    # 3) Re-syncing the exact same support reply message ID twice is deduplicated
+    reply_msg = mail.inject_simulated_reply(
+        "claude_request_evidence",
+        thread_id=case.primary_thread_id,
+    )
+    first_sync = workflow.sync_and_process_reply(case.id, reply_msg)
+    drafts_after_first = len(db.list_drafts(case.id))
+    sent_after_first = len(mail.sent_messages)
+
+    second_sync = workflow.sync_and_process_reply(case.id, reply_msg)
+    drafts_after_second = len(db.list_drafts(case.id))
+    sent_after_second = len(mail.sent_messages)
+
+    assert drafts_after_second == drafts_after_first
+    assert sent_after_second == sent_after_first
+    assert (
+        second_sync.get("deduplicated") is True
+        or second_sync.get("skipped") is True
+        or second_sync.get("duplicate") is True
+        or second_sync.get("status") == "duplicate"
+    ), f"Expected deduplication flag in {second_sync} (first={first_sync})"
+
+
+# ---------------------------------------------------------------------------
+# Test 6: Model Failure Degradation (invalid_key & timeout)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("failure_mode", ["invalid_key", "timeout"])
+def test_6_model_failure_degradation(tmp_path: Path, failure_mode: str) -> None:
+    db = Database(tmp_path / f"fail_{failure_mode}.db")
+    try:
+        mail = MockGmailProvider()
+        kb = KnowledgeBase()
+        cred_store = CredentialStore(
+            fallback_path=tmp_path / f"creds_{failure_mode}.json",
+            use_keyring=False,
+        )
+        cred_store.set_llm_config(
+            api_key="sk-invalid-test-key-00000000",
+            base_url="https://api.example.invalid/v1",
+            model="gpt-4o-mini",
+        )
+        cred_store.set_ai_consent(True)
+
+        ai_service = AIService(cred_store=cred_store)
+        workflow = DisputeWorkflow(db=db, mail=mail, kb=kb, ai_service=ai_service)
+
+        case = workflow.create_case_from_description(
+            "Claude Pro 取消续费后仍然被 Stripe 扣了 $20",
+            ai_enabled=True,
+        )
+        draft1 = workflow.prepare_initial_draft(case.id)
+        workflow.confirm_and_send_draft(case.id, draft1.id, user_confirmed=True)
+
+        reply_msg = mail.inject_simulated_reply(
+            "claude_request_evidence",
+            thread_id=case.primary_thread_id,
+        )
+        # Must NOT raise even when AI fails with invalid_key or timeout
+        result = workflow.sync_and_process_reply(
+            case.id,
+            reply_msg,
+            simulate_ai_failure=failure_mode,
+        )
+
+        refreshed = db.get_case(case.id)
+        assert refreshed is not None
+        assert refreshed.ai_fallback_notice, f"Expected ai_fallback_notice for {failure_mode}"
+        assert len(db.get_evidence(case.id)) >= 2
+
+        # Rule-based fallback draft must still be generated and pass FactCheck
+        fallback_draft = _extract_draft_from_result(result, db, case.id)
+        assert fallback_draft is not None
+        assert fallback_draft.fact_check.passed is True
+        assert fallback_draft.generated_by in ("rules", "rules_fallback")
+
+        # Official portal routing remains completely unaffected
+        portal = StripeRouter.recommend_portal(
+            merchant_key=refreshed.merchant_key or "anthropic_claude",
+            merchant_name=refreshed.merchant,
+            kb=kb,
+        )
+        assert portal.portal_url.startswith("https://")
+        assert portal.verified_at
+    finally:
+        db.close()
+
+
+# ---------------------------------------------------------------------------
+# Test 7: Chargeback Evidence Pack, User Confirmation & Separate Milestones
+# ---------------------------------------------------------------------------
+
+
+def test_7_chargeback_pack_user_confirmation_and_separate_milestones(env) -> None:
+    db, mail, kb = env
+    workflow = DisputeWorkflow(db=db, mail=mail, kb=kb, ai_service=None)
+
+    # --- Part A: Separate tracking of renewal_canceled / refund_approved / refund_settled ---
+    case1 = workflow.create_case_from_description(
+        "Claude Pro 取消续费后仍然被 Stripe 扣了 $20",
+        ai_enabled=False,
+    )
+    assert case1.milestones.refund_approved == "pending"
+    assert case1.milestones.refund_settled == "pending"
+
+    case1 = workflow.update_milestones(
+        case1.id,
+        renewal_canceled="confirmed",
+        renewal_canceled_at="2026-10-10T14:30:00Z",
+    )
+    assert case1.milestones.renewal_canceled == "confirmed"
+    assert case1.milestones.refund_approved == "pending"
+    assert case1.milestones.refund_settled == "pending"
+
+    case1 = workflow.update_milestones(
+        case1.id,
+        refund_approved="full",
+        refund_approved_amount=20.0,
+        refund_approved_at="2026-10-17T11:05:00Z",
+    )
+    assert case1.milestones.renewal_canceled == "confirmed"
+    assert case1.milestones.refund_approved == "full"
+    assert case1.milestones.refund_approved_amount == pytest.approx(20.0)
+    assert case1.milestones.refund_settled == "pending"
+
+    case1 = workflow.update_milestones(
+        case1.id,
+        refund_settled="settled",
+        refund_settled_at="2026-10-22T09:00:00Z",
+    )
+    assert case1.milestones.refund_settled == "settled"
+
+    # --- Part B: Chargeback pack requires explicit user confirmation ---
+    case2 = workflow.create_case_from_description(
+        "Google Play 上的 Notion Plus 取消后仍被扣了 $10",
+        ai_enabled=False,
+    )
+    draft = workflow.prepare_initial_draft(case2.id)
+    workflow.confirm_and_send_draft(case2.id, draft.id, user_confirmed=True)
+
+    pack = workflow.prepare_chargeback_pack(case2.id)
+    assert pack.get("requires_user_confirmation") is True
+    assert pack.get("header") or pack.get("evidence_pack")
+    assert pack.get("markdown")
+
+    # Preparing the pack must NOT escalate status automatically
+    mid_case = db.get_case(case2.id)
+    assert mid_case is not None
+    assert mid_case.status != CaseStatus.ESCALATED_CHARGEBACK
+
+    # Declining confirmation must keep status unescalated
+    declined_case = workflow.confirm_chargeback_escalation(case2.id, user_confirmed=False)
+    assert declined_case.status != CaseStatus.ESCALATED_CHARGEBACK
+
+    # Explicit user confirmation transitions status to ESCALATED_CHARGEBACK
+    escalated_case = workflow.confirm_chargeback_escalation(case2.id, user_confirmed=True)
+    assert escalated_case.status == CaseStatus.ESCALATED_CHARGEBACK
+
+
+# ---------------------------------------------------------------------------
+# Test 8: FastAPI Smoke Test
+# ---------------------------------------------------------------------------
+
+
+def test_8_fastapi_smoke_test(tmp_path: Path) -> None:
+    from claim_ops.web.app import create_app
+
+    cred_store = CredentialStore(
+        fallback_path=tmp_path / "web_smoke_creds.json",
+        use_keyring=False,
+    )
+    fastapi_app = create_app(
+        db_path=tmp_path / "web_smoke.db",
+        mail_provider=MockGmailProvider(),
+        cred_store=cred_store,
+    )
+
+    client = TestClient(fastapi_app)
+
+    status_resp = client.get("/api/status")
+    assert status_resp.status_code == 200
+    status_data = status_resp.json()
+    assert isinstance(status_data, dict)
+
+    kb_resp = client.get("/api/knowledge")
+    assert kb_resp.status_code == 200
+    kb_data = kb_resp.json()
+    assert isinstance(kb_data, dict)
+    assert kb_data  # non-empty knowledge payload
+
+    create_resp = client.post(
+        "/api/cases",
+        json={
+            "description": "Claude Pro 取消续费后仍然被 Stripe 扣了 $20",
+            "ai_enabled": False,
+        },
+    )
+    assert create_resp.status_code in (200, 201)
+    created = create_resp.json()
+    assert isinstance(created, dict)
+    case_obj = created.get("case", created)
+    assert case_obj.get("id")
+    assert case_obj.get("order_id") == "INV-CLAUDE-2026-1001"

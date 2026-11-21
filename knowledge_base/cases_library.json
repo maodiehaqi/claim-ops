@@ -1,0 +1,78 @@
+{
+  "schema_version": "1.0",
+  "last_updated": "2026-11-21",
+  "cases": [
+    {
+      "id": "case-lib-001",
+      "title": "Claude Pro (Stripe) 取消续费后仍扣费 —— 补交取消确认函后获全额退款",
+      "channel": "stripe",
+      "merchant": "Claude (Anthropic)",
+      "dispute_type": "charged_after_cancel",
+      "outcome": "full_refund",
+      "outcome_label": "成功（全额退款）",
+      "source_type": "simulated",
+      "source_note": "【模拟案例】基于 Anthropic 官方退款政策与常见 Stripe 取消后扣费流程构造，用于演示与测试。",
+      "source_url": "https://support.anthropic.com/en/articles/8325610-how-do-i-request-a-refund",
+      "verified_at": "2026-11-21",
+      "summary": "用户在续费前 5 天取消 Claude Pro，但账单日仍被 Stripe 扣款 $20.00。首次联系客服后，客服索要取消确认编号与 Stripe 发票号；工具自动回查邮箱补齐证据并回复后，客服批准全额原路退回，5 个工作日到账。",
+      "key_lessons": [
+        "首次发信即附带 Stripe Invoice ID 与扣款日期可减少往返轮次。",
+        "客服索要取消确认码时，原取消邮件中的时间戳与确认号是决定性证据。"
+      ]
+    },
+    {
+      "id": "case-lib-002",
+      "title": "Google Play 订阅（Notion Plus）超过 48 小时重复扣费 —— 凭 GPA 订单号联系开发者获退款",
+      "channel": "google_play",
+      "merchant": "Notion",
+      "dispute_type": "duplicate_charge",
+      "outcome": "full_refund",
+      "outcome_label": "成功（全额退款）",
+      "source_type": "simulated",
+      "source_note": "【模拟案例】基于 Google Play 官方超过 48 小时联系开发者退款规则构造。",
+      "source_url": "https://support.google.com/googleplay/answer/2479637",
+      "verified_at": "2026-11-21",
+      "summary": "用户在 Google Play 被扣款 $10.00，发现时已超过 48 小时。通过开发者邮箱附带 GPA 订单号及取消记录联系 Notion 支持团队，客服核实 GPA 订单后通过 Google Play Console 发起全额退款。",
+      "key_lessons": [
+        "Google Play 账单必须提供完整的 GPA.xxxx-xxxx-xxxx-xxxxx 订单号。",
+        "取消续费与申请退款是两步独立操作，需分别确认状态。"
+      ]
+    },
+    {
+      "id": "case-lib-003",
+      "title": "网页订阅年付忘记取消 —— 客服提出按未使用月份部分退款",
+      "channel": "stripe",
+      "merchant": "Cursor (Anysphere)",
+      "dispute_type": "charged_after_cancel",
+      "outcome": "partial_refund",
+      "outcome_label": "部分退款",
+      "source_type": "simulated",
+      "source_note": "【模拟案例】常见年付订阅争议中的折中处理方案。",
+      "source_url": "https://www.cursor.com/terms-of-service",
+      "verified_at": "2026-11-21",
+      "summary": "用户在年付自动续费 12 天后发现并申请退款，商家以已产生部分周期使用量为由提出按比例退还 80%。系统暂停对外回复并请求用户确认，用户评估后接受部分退款方案，随后跟踪实际到账。",
+      "key_lessons": [
+        "部分退款属于实质性权利让步，工具不得自动答应，必须由用户确认。",
+        "记录获批的部分金额，防止后续到账金额不符。"
+      ]
+    },
+    {
+      "id": "case-lib-004",
+      "title": "超过 60 天且无取消记录的月度订阅 —— 商家与平台均拒绝退款",
+      "channel": "google_play",
+      "merchant": "Duolingo",
+      "dispute_type": "unauthorized_or_other",
+      "outcome": "denied",
+      "outcome_label": "失败（退款被拒）",
+      "source_type": "official_policy_reference",
+      "source_note": "【官方规则参考案例】依据 Google Play 官方退款政策：超出退款窗口且无有效取消/故障证据的自动续费通常不予退款。",
+      "source_url": "https://support.google.com/googleplay/answer/2479637",
+      "verified_at": "2026-11-21",
+      "summary": "用户长期未取消自动续费且无服务故障证据，扣款发生 60 天后申请退款，Google Play 与开发者均按条款拒绝。最终仅完成「取消后续续费」止损，未获历史账单退款。",
+      "key_lessons": [
+        "先止损（确认取消自动续费），再评估是否具备申诉或银行拒付依据。",
+        "保留每次取消操作时的确认邮件是维权成功的关键。"
+      ]
+    }
+  ]
+}

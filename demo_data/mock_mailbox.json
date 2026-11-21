@@ -1,0 +1,106 @@
+{
+  "dataset_notice": "SIMULATED_DEMO_DATA — 本文件全部邮件均为用于演示与自动化测试的模拟数据，不包含任何真实个人 Gmail 邮件。",
+  "messages": [
+    {
+      "id": "msg-claude-receipt-01",
+      "thread_id": "thr-claude-001",
+      "sender": "Anthropic <invoice+statements@anthropic.com>",
+      "to": "demo.user@gmail.com",
+      "subject": "Your receipt from Anthropic, PBC (Stripe Receipt #INV-CLAUDE-2026-1001)",
+      "date": "2026-10-15T09:12:00Z",
+      "labels": ["INBOX", "Receipt"],
+      "body": "Receipt from Anthropic, PBC\nPowered by Stripe\n\nProduct: Claude Pro Monthly Subscription\nInvoice Number: INV-CLAUDE-2026-1001\nReceipt Number: 2491-8832\nAmount paid: $20.00 USD\nDate paid: October 15, 2026\nPayment method: Visa ending in 4242\nAccount email: demo.user@gmail.com\n\nIf you have any questions, contact support@anthropic.com.",
+      "attachments": ["INV-CLAUDE-2026-1001.pdf"]
+    },
+    {
+      "id": "msg-claude-cancel-01",
+      "thread_id": "thr-claude-cancel",
+      "sender": "Claude <no-reply@anthropic.com>",
+      "to": "demo.user@gmail.com",
+      "subject": "Your Claude Pro subscription has been canceled",
+      "date": "2026-10-10T14:30:00Z",
+      "labels": ["INBOX"],
+      "body": "Hi there,\n\nThis email confirms that your Claude Pro subscription has been canceled as of October 10, 2026.\nCancellation Reference: CANCEL-CLAUDE-2026-1010\nYour access will remain active through the end of the current billing period (October 14, 2026), and you will not be charged again.\n\nBest,\nThe Claude Team",
+      "attachments": []
+    },
+    {
+      "id": "msg-gp-notion-receipt-01",
+      "thread_id": "thr-gp-notion-001",
+      "sender": "Google Play <googleplay-noreply@google.com>",
+      "to": "demo.user@gmail.com",
+      "subject": "Your Google Play Order Receipt from Oct 18, 2026",
+      "date": "2026-10-18T08:05:00Z",
+      "labels": ["INBOX", "Receipt"],
+      "body": "Thank you for your purchase on Google Play.\n\nOrder number: GPA.3341-8829-1042-55109\nOrder date: Oct 18, 2026 8:05:00 AM UTC\nItem: Notion Plus Monthly (Notion: Notes, Tasks, AI)\nPrice: $10.00 USD\nTotal: $10.00 USD\nPayment method: Google Play Balance / Visa-4242\n\nManage your subscriptions at https://play.google.com/store/account/subscriptions",
+      "attachments": []
+    },
+    {
+      "id": "msg-gp-notion-cancel-01",
+      "thread_id": "thr-gp-notion-cancel",
+      "sender": "Google Play <googleplay-noreply@google.com>",
+      "to": "demo.user@gmail.com",
+      "subject": "Your Notion Plus subscription on Google Play is canceled",
+      "date": "2026-10-12T11:20:00Z",
+      "labels": ["INBOX"],
+      "body": "Your subscription to Notion Plus Monthly (Notion Labs, Inc.) was canceled on Oct 12, 2026.\nCancellation ID: GP-CANCEL-77412\nYour subscription will not renew after Oct 17, 2026.",
+      "attachments": []
+    },
+    {
+      "id": "msg-cursor-charge-01",
+      "thread_id": "thr-cursor-001",
+      "sender": "Cursor <billing@cursor.com>",
+      "to": "demo.user@gmail.com",
+      "subject": "Your receipt from Cursor (Stripe Invoice #INV-CURSOR-8801)",
+      "date": "2026-10-14T06:00:00Z",
+      "labels": ["INBOX", "Receipt"],
+      "body": "Receipt from Anysphere, Inc. (Cursor)\nProcessed by Stripe\n\nPlan: Cursor Pro Monthly\nInvoice Number: INV-CURSOR-8801\nAmount paid: $20.00 USD\nDate paid: October 14, 2026\nPayment method: Visa ending in 4242",
+      "attachments": ["INV-CURSOR-8801.pdf"]
+    },
+    {
+      "id": "msg-cursor-charge-02",
+      "thread_id": "thr-cursor-002",
+      "sender": "Cursor <billing@cursor.com>",
+      "to": "demo.user@gmail.com",
+      "subject": "Your receipt from Cursor (Stripe Invoice #INV-CURSOR-8802)",
+      "date": "2026-10-16T06:02:00Z",
+      "labels": ["INBOX", "Receipt"],
+      "body": "Receipt from Anysphere, Inc. (Cursor)\nProcessed by Stripe\n\nPlan: Cursor Pro Monthly\nInvoice Number: INV-CURSOR-8802\nAmount paid: $20.00 USD\nDate paid: October 16, 2026\nPayment method: Visa ending in 4242",
+      "attachments": ["INV-CURSOR-8802.pdf"]
+    }
+  ],
+  "simulated_support_replies": {
+    "claude_request_evidence": {
+      "id": "msg-claude-support-reply-01",
+      "thread_id": "thr-claude-001",
+      "sender": "Anthropic Support <support@anthropic.com>",
+      "to": "demo.user@gmail.com",
+      "subject": "Re: Refund Request - Claude Pro Charge ($20.00 USD, INV-CLAUDE-2026-1001)",
+      "date": "2026-10-16T15:40:00Z",
+      "labels": ["INBOX"],
+      "body": "Hello,\n\nThank you for reaching out to Anthropic Support. We see the $20.00 charge on October 15, 2026, however before we can approve a full refund, could you please provide your cancellation confirmation reference and confirm the exact cancellation date and Stripe invoice number?\n\nOnce we verify your cancellation confirmation, we will process the refund right away.\n\nBest regards,\nAnthropic Billing Support",
+      "attachments": []
+    },
+    "notion_gp_request_evidence": {
+      "id": "msg-notion-support-reply-01",
+      "thread_id": "thr-gp-notion-001",
+      "sender": "Notion Support <team@makenotion.com>",
+      "to": "demo.user@gmail.com",
+      "subject": "Re: Refund Request - Notion Plus Google Play Charge (GPA.3341-8829-1042-55109)",
+      "date": "2026-10-20T10:15:00Z",
+      "labels": ["INBOX"],
+      "body": "Hi there,\n\nThanks for contacting Notion Support regarding your Google Play subscription charge.\nTo verify eligibility for a refund through Google Play Console, please reply with your Google Play cancellation confirmation ID (or cancellation date) and confirm the GPA order number and amount charged.\n\nBest,\nNotion Billing Team",
+      "attachments": []
+    },
+    "claude_promise_refund": {
+      "id": "msg-claude-support-reply-02",
+      "thread_id": "thr-claude-001",
+      "sender": "Anthropic Support <support@anthropic.com>",
+      "to": "demo.user@gmail.com",
+      "subject": "Re: Refund Request - Claude Pro Charge ($20.00 USD, INV-CLAUDE-2026-1001)",
+      "date": "2026-10-17T11:05:00Z",
+      "labels": ["INBOX"],
+      "body": "Hello,\n\nThank you for sending your cancellation reference CANCEL-CLAUDE-2026-1010. We have verified that your subscription was canceled prior to renewal and have approved a full refund of $20.00 USD for invoice INV-CLAUDE-2026-1001. Please allow 5-10 business days for the refund to appear on your original payment method.\n\nBest regards,\nAnthropic Billing Support",
+      "attachments": []
+    }
+  }
+}

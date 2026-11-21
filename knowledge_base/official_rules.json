@@ -1,0 +1,120 @@
+{
+  "schema_version": "1.0",
+  "last_updated": "2026-11-21",
+  "channels": {
+    "google_play": {
+      "name": "Google Play 订阅与账单",
+      "processor_role": "Google Play 作为应用内购买与订阅的收款平台（Merchant of Record），48 小时内通常可直接通过 Google Play 退款流程处理；超过 48 小时或涉及服务异常/重复扣款，可按情况提交 Google Play 退款申诉或联系应用开发者提供 GPA 订单号处理。",
+      "rules": [
+        {
+          "id": "gp-within-48h",
+          "condition": "within_48_hours",
+          "title": "扣款 48 小时内：优先走 Google Play 官方退款入口",
+          "handler": "Google Play 平台退款",
+          "action_type": "web_form",
+          "portal_url": "https://support.google.com/googleplay/workflow/9813244",
+          "subscription_manage_url": "https://play.google.com/store/account/subscriptions",
+          "policy_url": "https://support.google.com/googleplay/answer/2479637",
+          "verified_at": "2026-11-21",
+          "notes": "需确认先在 Google Play 订阅页取消自动续费；取消续费不会自动触发退款，退款需单独提交。"
+        },
+        {
+          "id": "gp-over-48h-or-service-issue",
+          "condition": "over_48_hours_or_developer",
+          "title": "超过 48 小时或取消后仍扣费/服务不可用：联系开发者支持并同步保留 Google Play 申诉路径",
+          "handler": "应用开发者支持（附 GPA 订单号） / Google Play 政策申诉",
+          "action_type": "email_or_form",
+          "portal_url": "https://support.google.com/googleplay/answer/7205930",
+          "subscription_manage_url": "https://play.google.com/store/account/subscriptions",
+          "policy_url": "https://support.google.com/googleplay/answer/2479637",
+          "verified_at": "2026-11-21",
+          "notes": "开发者可通过 Google Play Console 凭 GPA 订单号发起全额或部分退款；若开发者拒绝或无响应，可附往来记录向 Google Play 支持或发卡行申诉。"
+        }
+      ]
+    },
+    "stripe": {
+      "name": "Stripe 网页收款订阅",
+      "processor_role": "Stripe 是支付处理通道，通常不直接向消费者裁决或发放退款。遇到 Stripe 扣款争议，应先识别实际收款商家，直接通过该商家的订阅管理页取消续费并联系其官方客服；若商家失联或拒绝合理退款，再考虑发卡行拒付（Chargeback）。",
+      "general_lookup_url": "https://support.stripe.com/charge-lookup",
+      "policy_url": "https://support.stripe.com/questions/unknown-charge-from-stripe",
+      "verified_at": "2026-11-21"
+    }
+  },
+  "merchants": {
+    "anthropic_claude": {
+      "display_name": "Claude (Anthropic)",
+      "aliases": ["claude", "anthropic", "claude pro", "claude.ai", "anthropic pbc"],
+      "billing_channels": ["stripe", "google_play"],
+      "subscription_manage_url": "https://claude.ai/settings/billing",
+      "refund_policy_url": "https://support.anthropic.com/en/articles/8325610-how-do-i-request-a-refund",
+      "support_channel": {
+        "type": "email_and_portal",
+        "email": "support@anthropic.com",
+        "portal_url": "https://support.anthropic.com/",
+        "recommended_fields": ["Stripe Invoice/Receipt ID", "Account Email", "Charge Date & Amount", "Cancellation Confirmation"]
+      },
+      "verified_at": "2026-11-21",
+      "notes": "网页端 Claude Pro 通过 Stripe 收款，客服通常要求核对账号邮箱、扣款日期、金额以及取消确认记录或 Stripe 发票号。Android 端通过 Google Play 订阅时需先核对 GPA 订单号。"
+    },
+    "cursor": {
+      "display_name": "Cursor (Anysphere)",
+      "aliases": ["cursor", "anysphere", "cursor pro", "cursor.com", "cursor.sh"],
+      "billing_channels": ["stripe"],
+      "subscription_manage_url": "https://www.cursor.com/settings",
+      "refund_policy_url": "https://www.cursor.com/terms-of-service",
+      "support_channel": {
+        "type": "email",
+        "email": "hi@cursor.com",
+        "portal_url": "https://www.cursor.com/settings",
+        "recommended_fields": ["Stripe Invoice Number", "Account Email", "Charge Date & Amount"]
+      },
+      "verified_at": "2026-11-21",
+      "notes": "Cursor 网页订阅由 Stripe 结算，重复扣款或取消后扣费可直接邮件联系 hi@cursor.com 并附上 Stripe Receipt/Invoice 编号。"
+    },
+    "notion": {
+      "display_name": "Notion",
+      "aliases": ["notion", "notion labs", "notion plus", "makenotion"],
+      "billing_channels": ["google_play", "stripe"],
+      "subscription_manage_url": "https://www.notion.so/my-account",
+      "refund_policy_url": "https://www.notion.so/help/billing-and-payment-settings",
+      "support_channel": {
+        "type": "email_and_portal",
+        "email": "team@makenotion.com",
+        "portal_url": "https://www.notion.so/help",
+        "recommended_fields": ["GPA Order ID or Stripe Invoice ID", "Workspace Email", "Charge Date & Amount"]
+      },
+      "verified_at": "2026-11-21",
+      "notes": "通过 Google Play 购买的 Notion Plus，48 小时内走 Google Play 退款入口，超过 48 小时可附 GPA 订单号联系 team@makenotion.com。"
+    },
+    "openai": {
+      "display_name": "OpenAI (ChatGPT Plus)",
+      "aliases": ["openai", "chatgpt", "chatgpt plus"],
+      "billing_channels": ["stripe", "google_play"],
+      "subscription_manage_url": "https://chatgpt.com/#settings/Subscription",
+      "refund_policy_url": "https://help.openai.com/en/articles/7232895-how-do-i-request-a-refund-for-chatgpt-plus",
+      "support_channel": {
+        "type": "portal",
+        "email": "support@openai.com",
+        "portal_url": "https://help.openai.com/",
+        "recommended_fields": ["Stripe Invoice ID", "Account Email", "Charge Date & Amount"]
+      },
+      "verified_at": "2026-11-21",
+      "notes": "OpenAI 优先通过 help.openai.com 右下角工单提交退款申请，需准备 Stripe 账单号或 Google Play GPA 订单号。"
+    },
+    "duolingo": {
+      "display_name": "Duolingo",
+      "aliases": ["duolingo", "super duolingo", "duolingo max"],
+      "billing_channels": ["google_play", "stripe"],
+      "subscription_manage_url": "https://www.duolingo.com/settings/plus",
+      "refund_policy_url": "https://www.duolingo.com/help/billing/how-do-i-request-a-refund",
+      "support_channel": {
+        "type": "portal",
+        "email": "plus_support@duolingo.com",
+        "portal_url": "https://www.duolingo.com/help/support-request",
+        "recommended_fields": ["GPA Order ID", "Duolingo Username/Email", "Charge Date & Amount"]
+      },
+      "verified_at": "2026-11-21",
+      "notes": "Google Play 订阅的 Duolingo 建议优先通过 Google Play 退款入口申请，超期后凭 GPA 订单号提交官方支持表单。"
+    }
+  }
+}

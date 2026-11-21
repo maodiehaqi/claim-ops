@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Local runtime data & credentials (NEVER commit personal Gmail data or API keys)
+data/
+*.db
+*.sqlite3
+credentials.json
+token.json
+client_secret*.json
+.env
+.env.*
+logs/
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

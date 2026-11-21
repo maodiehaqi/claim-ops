@@ -1,0 +1,1462 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ClaimOps · 订阅扣费自动维权助手</title>
+  <style>
+    :root {
+      --bg: #f4f6fb;
+      --surface: #ffffff;
+      --surface-alt: #f8fafc;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --text-muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --success: #16a34a;
+      --success-soft: #f0fdf4;
+      --warning: #d97706;
+      --warning-soft: #fffbeb;
+      --danger: #dc2626;
+      --danger-soft: #fef2f2;
+      --purple: #7c3aed;
+      --purple-soft: #f5f3ff;
+      --radius: 12px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* Top Navigation */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 24px;
+      background: #0f172a;
+      color: #fff;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.16);
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 17px;
+      letter-spacing: -0.01em;
+    }
+    .brand-badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(59, 130, 246, 0.25);
+      color: #93c5fd;
+      font-weight: 600;
+    }
+    .nav-tabs {
+      display: flex;
+      gap: 6px;
+    }
+    .nav-tab {
+      background: transparent;
+      color: #cbd5e1;
+      border: 1px solid transparent;
+      padding: 7px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 500;
+      transition: all 0.15s;
+    }
+    .nav-tab:hover { background: rgba(255,255,255,0.08); color: #fff; }
+    .nav-tab.active { background: var(--primary); color: #fff; }
+
+    .status-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .pill-dark-ok { background: rgba(22, 163, 74, 0.2); color: #86efac; }
+    .pill-dark-warn { background: rgba(217, 119, 6, 0.25); color: #fde68a; }
+    .pill-dark-info { background: rgba(59, 130, 246, 0.25); color: #bfdbfe; }
+    .pill-info { background: var(--primary-soft); color: var(--primary); }
+    .pill-success { background: var(--success-soft); color: var(--success); }
+    .pill-warning { background: var(--warning-soft); color: var(--warning); }
+    .pill-danger { background: var(--danger-soft); color: var(--danger); }
+    .pill-purple { background: var(--purple-soft); color: var(--purple); }
+    .pill-neutral { background: #f1f5f9; color: #475569; }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .btn:hover:not(:disabled) { background: #f8fafc; border-color: #cbd5e1; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
+    .btn-success { background: var(--success); color: #fff; border-color: var(--success); }
+    .btn-success:hover:not(:disabled) { background: #15803d; }
+    .btn-warning { background: var(--warning); color: #fff; border-color: var(--warning); }
+    .btn-warning:hover:not(:disabled) { background: #b45309; }
+    .btn-danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+    .btn-danger:hover:not(:disabled) { background: #b91c1c; }
+    .btn-sm { padding: 5px 10px; font-size: 12px; }
+    .btn-dark { background: rgba(255,255,255,0.1); color: #fff; border-color: rgba(255,255,255,0.2); }
+    .btn-dark:hover { background: rgba(255,255,255,0.18); }
+
+    /* Main Layout */
+    .workspace {
+      display: grid;
+      grid-template-columns: 360px 1fr;
+      gap: 20px;
+      max-width: 1480px;
+      margin: 20px auto;
+      padding: 0 20px 40px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .workspace { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .card-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .muted { color: var(--text-muted); font-size: 13px; }
+
+    /* Form Controls */
+    textarea, input[type="text"], input[type="password"], input[type="url"], select {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-family: inherit;
+      font-size: 13px;
+      color: var(--text);
+      background: #fff;
+    }
+    textarea:focus, input:focus, select:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+    label.checkbox-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      font-size: 13px;
+      cursor: pointer;
+      margin: 10px 0;
+    }
+
+    /* Demo Buttons */
+    .demo-grid {
+      display: grid;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .demo-btn {
+      text-align: left;
+      justify-content: flex-start;
+      padding: 9px 12px;
+      background: var(--surface-alt);
+      border: 1px dashed #cbd5e1;
+      font-weight: 500;
+    }
+    .demo-btn:hover { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
+
+    /* Case List */
+    .case-item {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 10px;
+      cursor: pointer;
+      transition: all 0.15s;
+      background: #fff;
+    }
+    .case-item:hover { border-color: #93c5fd; background: #f8fafc; }
+    .case-item.active { border-color: var(--primary); background: var(--primary-soft); box-shadow: 0 0 0 1px var(--primary); }
+    .case-item-title { font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+    .case-item-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--text-muted); }
+
+    /* Alerts & Banners */
+    .banner {
+      padding: 12px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      margin-bottom: 14px;
+      border: 1px solid transparent;
+    }
+    .banner-warning { background: var(--warning-soft); border-color: #fde68a; color: #92400e; }
+    .banner-danger { background: var(--danger-soft); border-color: #fecaca; color: #991b1b; }
+    .banner-info { background: var(--primary-soft); border-color: #bfdbfe; color: #1e40af; }
+    .banner-success { background: var(--success-soft); border-color: #bbf7d0; color: #166534; }
+
+    /* Milestones 3-column */
+    .milestones-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+    }
+    @media (max-width: 720px) {
+      .milestones-grid { grid-template-columns: 1fr; }
+    }
+    .milestone-box {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      background: var(--surface-alt);
+    }
+    .milestone-box.done { border-color: #86efac; background: var(--success-soft); }
+    .milestone-box.partial { border-color: #fde68a; background: var(--warning-soft); }
+    .milestone-box.denied { border-color: #fecaca; background: var(--danger-soft); }
+    .milestone-label { font-size: 12px; color: var(--text-muted); font-weight: 600; }
+    .milestone-val { font-size: 15px; font-weight: 700; margin: 4px 0 8px; }
+
+    /* Stats & Tables */
+    .stats-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .stat-tile {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .stat-num { font-size: 22px; font-weight: 800; line-height: 1.2; }
+    .stat-lbl { font-size: 12px; color: var(--text-muted); }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { background: var(--surface-alt); color: var(--text-muted); font-weight: 600; font-size: 12px; }
+
+    /* Candidate cards */
+    .candidate-card {
+      border: 1px solid #fcd34d;
+      background: #fffdf5;
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .candidate-card.selected {
+      border-color: #86efac;
+      background: var(--success-soft);
+    }
+
+    /* Draft preview box */
+    .draft-box {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 12px;
+      background: #fff;
+    }
+    .draft-meta {
+      display: grid;
+      grid-template-columns: 90px 1fr;
+      gap: 4px 10px;
+      font-size: 13px;
+      margin-bottom: 10px;
+      background: var(--surface-alt);
+      padding: 10px;
+      border-radius: 8px;
+    }
+    .draft-body {
+      white-space: pre-wrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      max-height: 280px;
+      overflow-y: auto;
+      margin: 10px 0;
+    }
+
+    /* Timeline */
+    .timeline {
+      position: relative;
+      padding-left: 20px;
+      border-left: 2px solid var(--border);
+    }
+    .timeline-item {
+      position: relative;
+      margin-bottom: 14px;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface-alt);
+    }
+    .timeline-item::before {
+      content: "";
+      position: absolute;
+      left: -27px;
+      top: 16px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--primary);
+      border: 2px solid #fff;
+      box-shadow: 0 0 0 2px var(--primary);
+    }
+    .fact-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .fact-chip {
+      font-size: 11.5px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: #fff;
+      border: 1px solid var(--border);
+      color: #334155;
+    }
+
+    /* Action toolbar */
+    .action-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    /* Knowledge View */
+    .container-wide {
+      max-width: 1320px;
+      margin: 20px auto;
+      padding: 0 20px 40px;
+    }
+    .kb-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+      gap: 14px;
+    }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 60;
+      padding: 20px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: #fff;
+      border-radius: 14px;
+      max-width: 560px;
+      width: 100%;
+      padding: 22px;
+      box-shadow: 0 20px 45px rgba(15, 23, 42, 0.25);
+      max-height: 90vh;
+      overflow-y: auto;
+    }
+    .modal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+
+    /* Toast */
+    .toast-container {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 80;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .toast {
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      box-shadow: 0 8px 20px rgba(15, 23, 42, 0.25);
+      max-width: 420px;
+    }
+    .toast.error { background: var(--danger); }
+    .toast.success { background: #15803d; }
+
+    .hidden { display: none !important; }
+    .pre-pack {
+      white-space: pre-wrap;
+      font-size: 12.5px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      max-height: 320px;
+      overflow-y: auto;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span>⚖️ ClaimOps</span>
+      <span class="brand-badge">订阅扣费自动维权助手</span>
+    </div>
+    <nav class="nav-tabs">
+      <button class="nav-tab active" id="tab-cases" onclick="switchTab('cases')">案件工作台</button>
+      <button class="nav-tab" id="tab-knowledge" onclick="switchTab('knowledge')">经验库与官方规则</button>
+    </nav>
+    <div class="status-bar">
+      <span id="status-mail" class="pill pill-dark-info">加载邮箱状态...</span>
+      <span id="status-ai" class="pill pill-dark-warn">AI: 规则模式</span>
+      <button class="btn btn-sm btn-dark" onclick="openAiModal()">⚙️ AI 配置 (BYOK)</button>
+    </div>
+  </header>
+
+  <!-- Tab 1: Case Workspace -->
+  <main id="view-cases" class="workspace">
+    <!-- Sidebar -->
+    <aside>
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">➕ 新建维权案件</h2>
+        </div>
+        <form id="create-case-form" onsubmit="handleCreateCase(event)">
+          <textarea id="case-desc" rows="3" placeholder="例如：我 10 月 10 日已经取消了 Claude Pro，但 10 月 15 日还是通过 Stripe 扣了我 $20.00，请帮我申请退款..." required></textarea>
+          <label class="checkbox-row">
+            <input type="checkbox" id="case-ai-enabled" />
+            <span>启用云端 AI 辅助分析与起草（需先配置 BYOK Key；失败时自动回退规则引擎）</span>
+          </label>
+          <button type="submit" class="btn btn-primary" style="width:100%;">🔍 检索邮箱并创建案件</button>
+        </form>
+
+        <div style="margin-top: 16px; border-top: 1px solid var(--border); padding-top: 14px;">
+          <div class="muted" style="font-weight:600; margin-bottom:6px;">⚡ 一键体验演示场景（Mock 邮箱）</div>
+          <div class="demo-grid">
+            <button type="button" class="btn demo-btn" onclick="quickDemo('claude')">1. Claude / Stripe（取消后仍扣费 $20）</button>
+            <button type="button" class="btn demo-btn" onclick="quickDemo('notion')">2. Notion / Google Play（超 48h 扣费 $10）</button>
+            <button type="button" class="btn demo-btn" onclick="quickDemo('cursor')">3. Cursor 歧义订单（多笔 $20 需消歧）</button>
+            <button type="button" class="btn btn-sm" onclick="seedAllDemos()">📦 一键载入全部 3 个演示场景</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">📁 案件列表</h2>
+          <button class="btn btn-sm" onclick="loadCases()">刷新</button>
+        </div>
+        <div id="case-list">
+          <div class="muted">暂无案件，请先创建或点击上方一键演示。</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Detail -->
+    <section id="case-detail-panel">
+      <div class="card" style="text-align:center; padding: 48px 24px;">
+        <h2 style="margin-top:0;">欢迎使用 ClaimOps 订阅扣费自动维权助手</h2>
+        <p class="muted" style="max-width:560px; margin:0 auto 18px;">
+          支持 Gmail 证据自动归集、Google Play / Stripe 官方规则路由、发送前事实核对与人工确认门禁、一次性预授权催促、以及发卡行拒付（Chargeback）证据包整理。
+        </p>
+        <p class="muted">请从左侧选择案件，或点击「一键体验演示场景」开始。</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Tab 2: Knowledge Base -->
+  <main id="view-knowledge" class="container-wide hidden">
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">🏛️ 官方渠道与商家规则（含核验日期与官方来源）</h2>
+        <span class="muted" id="kb-rules-updated"></span>
+      </div>
+      <div id="kb-channels" class="kb-grid" style="margin-bottom:16px;"></div>
+      <h3 style="font-size:14px; margin: 14px 0 10px;">常见订阅商家支持入口</h3>
+      <div id="kb-merchants" class="kb-grid"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">🧭 客服回复应对策略（Playbooks）</h2>
+      </div>
+      <div id="kb-playbooks" class="kb-grid"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">📚 历史案例经验库（成功 / 部分退款 / 失败）</h2>
+        <span class="muted">所有模拟案例与官方规则参考均明确标注来源类型</span>
+      </div>
+      <div id="kb-cases" class="kb-grid"></div>
+    </div>
+  </main>
+
+  <!-- AI Settings Modal -->
+  <div id="ai-modal" class="modal-backdrop" onclick="if(event.target===this) closeAiModal()">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 style="margin:0;">🤖 云端 AI 配置（BYOK 本地密钥）</h3>
+        <button class="btn btn-sm" onclick="closeAiModal()">关闭</button>
+      </div>
+
+      <div class="banner banner-warning">
+        <strong>⚠️ 数据外发与隐私说明（启用云端 AI 前请仔细阅读）</strong>
+        <div id="ai-notice-text" style="margin-top:6px; white-space:pre-wrap;"></div>
+      </div>
+
+      <form id="ai-settings-form" onsubmit="saveAiSettings(event)">
+        <div style="margin-bottom:12px;">
+          <label style="font-size:13px; font-weight:600; display:block; margin-bottom:4px;">API Key（仅存储于本地系统凭证库/受限本地文件，绝不回显）</label>
+          <input type="password" id="ai-api-key" placeholder="输入 sk-...（留空则保持当前密钥不变）" autocomplete="off" />
+          <div id="ai-key-hint" class="muted" style="margin-top:4px;"></div>
+        </div>
+        <div style="margin-bottom:12px;">
+          <label style="font-size:13px; font-weight:600; display:block; margin-bottom:4px;">API Base URL（OpenAI 兼容接口）</label>
+          <input type="url" id="ai-base-url" placeholder="https://api.openai.com/v1" />
+        </div>
+        <div style="margin-bottom:12px;">
+          <label style="font-size:13px; font-weight:600; display:block; margin-bottom:4px;">模型名称</label>
+          <input type="text" id="ai-model" placeholder="gpt-4o-mini" />
+        </div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="ai-consent-checkbox" />
+          <span><strong>我已阅读并同意上述数据外发说明</strong>，授权在主动开启 AI 模式时将脱敏后的案件摘要发送至所配置的模型服务商。</span>
+        </label>
+        <div class="action-bar" style="justify-content:space-between; margin-top:16px;">
+          <button type="button" class="btn btn-danger btn-sm" onclick="deleteAiKey()">🗑️ 清除本地密钥</button>
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="btn" onclick="closeAiModal()">取消</button>
+            <button type="submit" class="btn btn-primary">💾 保存配置</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script>
+    const state = {
+      status: null,
+      cases: [],
+      currentCaseId: null,
+      currentDetail: null,
+      chargebackPack: null,
+      knowledge: null,
+    };
+
+    const STATUS_LABELS = {
+      intake: ['受理中', 'pill-neutral'],
+      needs_disambiguation: ['待订单消歧', 'pill-warning'],
+      evidence_ready: ['证据已就绪', 'pill-info'],
+      awaiting_first_send_confirm: ['待首次发送确认', 'pill-warning'],
+      contacted: ['已联系客服', 'pill-info'],
+      awaiting_reply: ['等待客服回复', 'pill-info'],
+      reply_received: ['已收到客服回复', 'pill-purple'],
+      awaiting_user_decision: ['待人工决策', 'pill-warning'],
+      resolved: ['已解决', 'pill-success'],
+      escalated_chargeback: ['已升级发卡行拒付', 'pill-danger'],
+    };
+
+    const CHANNEL_LABELS = {
+      stripe: 'Stripe 商家直连',
+      google_play: 'Google Play',
+      unknown: '未知渠道',
+    };
+
+    const CATEGORY_LABELS = {
+      receipt: '收据/发票',
+      charge: '扣款记录',
+      cancellation: '取消确认',
+      support_inbound: '客服来信',
+      support_outbound: '我方发信',
+      bank_notice: '银行/到账通知',
+    };
+
+    const MILESTONE_LABELS = {
+      pending: '待确认',
+      confirmed: '已确认取消',
+      not_applicable: '不适用',
+      full: '全额获批',
+      partial: '部分获批',
+      denied: '已拒绝',
+      settled: '已实际到账',
+    };
+
+    function esc(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function toast(msg, type = 'info') {
+      const box = document.getElementById('toast-container');
+      const el = document.createElement('div');
+      el.className = `toast ${type}`;
+      el.textContent = msg;
+      box.appendChild(el);
+      setTimeout(() => el.remove(), 4000);
+    }
+
+    async function api(path, options = {}) {
+      const res = await fetch(path, {
+        headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+        ...options,
+      });
+      const text = await res.text();
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch { data = { detail: text }; }
+      if (!res.ok) {
+        throw new Error(data.detail || data.message || `请求失败 (${res.status})`);
+      }
+      return data;
+    }
+
+    function switchTab(tab) {
+      document.getElementById('tab-cases').classList.toggle('active', tab === 'cases');
+      document.getElementById('tab-knowledge').classList.toggle('active', tab === 'knowledge');
+      document.getElementById('view-cases').classList.toggle('hidden', tab !== 'cases');
+      document.getElementById('view-knowledge').classList.toggle('hidden', tab !== 'knowledge');
+      if (tab === 'knowledge' && !state.knowledge) {
+        loadKnowledge();
+      }
+    }
+
+    async function loadStatus() {
+      try {
+        const s = await api('/api/status');
+        state.status = s;
+        const mailEl = document.getElementById('status-mail');
+        if (s.mock_mode) {
+          mailEl.className = 'pill pill-dark-info';
+          mailEl.textContent = '📧 Mock 演示邮箱模式';
+        } else if (s.gmail_authenticated) {
+          mailEl.className = 'pill pill-dark-ok';
+          mailEl.textContent = '📧 Gmail 已授权';
+        } else {
+          mailEl.className = 'pill pill-dark-warn';
+          mailEl.textContent = '📧 Gmail 未授权';
+        }
+
+        const aiEl = document.getElementById('status-ai');
+        if (s.ai_key_configured && s.ai_consent_granted) {
+          aiEl.className = 'pill pill-dark-ok';
+          aiEl.textContent = `🤖 AI 已就绪 (${s.ai_provider_config?.model || 'BYOK'})`;
+        } else if (s.ai_key_configured) {
+          aiEl.className = 'pill pill-dark-warn';
+          aiEl.textContent = '🤖 AI 密钥已配置（待同意条款）';
+        } else {
+          aiEl.className = 'pill pill-dark-warn';
+          aiEl.textContent = '🛡️ 纯规则模式（未配置 AI Key）';
+        }
+      } catch (err) {
+        toast('加载系统状态失败: ' + err.message, 'error');
+      }
+    }
+
+    async function loadCases(selectId = null) {
+      try {
+        const data = await api('/api/cases');
+        state.cases = Array.isArray(data) ? data : (data.cases || []);
+        renderCaseList();
+        const target = selectId || state.currentCaseId || (state.cases[0] && state.cases[0].id);
+        if (target) {
+          await selectCase(target);
+        }
+      } catch (err) {
+        toast('加载案件列表失败: ' + err.message, 'error');
+      }
+    }
+
+    function renderCaseList() {
+      const el = document.getElementById('case-list');
+      if (!state.cases.length) {
+        el.innerHTML = '<div class="muted">暂无案件，请先创建或点击上方一键演示。</div>';
+        return;
+      }
+      el.innerHTML = state.cases.map(item => {
+        const c = item.case || item;
+        const [lbl, cls] = STATUS_LABELS[c.status] || [c.status, 'pill-neutral'];
+        const active = c.id === state.currentCaseId ? 'active' : '';
+        const invCount = item.intervention_count ?? (item.intervention_summary?.total ?? 0);
+        const amt = c.amount != null ? `${c.currency || 'USD'} ${Number(c.amount).toFixed(2)}` : '待确认金额';
+        return `
+          <div class="case-item ${active}" onclick="selectCase('${esc(c.id)}')">
+            <div class="case-item-title">${esc(c.title || c.merchant || c.id)}</div>
+            <div class="case-item-meta">
+              <span class="pill ${cls}">${esc(lbl)}</span>
+              <span>${esc(CHANNEL_LABELS[c.channel] || c.channel)}</span>
+              <span>${esc(amt)}</span>
+              <span class="pill pill-neutral">人工介入 ${invCount} 次</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function selectCase(caseId) {
+      state.currentCaseId = caseId;
+      state.chargebackPack = null;
+      renderCaseList();
+      try {
+        const detail = await api(`/api/cases/${encodeURIComponent(caseId)}`);
+        state.currentDetail = detail;
+        renderCaseDetail();
+      } catch (err) {
+        toast('加载案件详情失败: ' + err.message, 'error');
+      }
+    }
+
+    async function handleCreateCase(e) {
+      e.preventDefault();
+      const desc = document.getElementById('case-desc').value.trim();
+      const aiEnabled = document.getElementById('case-ai-enabled').checked;
+      if (!desc) return;
+      try {
+        const created = await api('/api/cases', {
+          method: 'POST',
+          body: JSON.stringify({ description: desc, ai_enabled: aiEnabled }),
+        });
+        document.getElementById('case-desc').value = '';
+        toast('案件已创建并完成邮箱证据检索', 'success');
+        await loadCases(created.id || created.case?.id);
+      } catch (err) {
+        toast('创建案件失败: ' + err.message, 'error');
+      }
+    }
+
+    async function quickDemo(kind) {
+      const presets = {
+        claude: '我 10 月 10 日已经取消了 Claude Pro 订阅，但 10 月 15 日还是通过 Stripe 扣了我 $20.00，请帮我申请全额退款',
+        notion: '我的 Notion Plus 在 Google Play 上 10 月 12 日就取消了，但 10 月 18 日依然被扣了 $10.00，请帮我申诉退款',
+        cursor: 'Cursor 最近通过 Stripe 扣了我 $20.00，我怀疑是重复扣费，请帮我核实并退款',
+      };
+      const aiEnabled = document.getElementById('case-ai-enabled').checked;
+      try {
+        const created = await api('/api/cases', {
+          method: 'POST',
+          body: JSON.stringify({ description: presets[kind], ai_enabled: aiEnabled }),
+        });
+        toast('演示案件已创建', 'success');
+        await loadCases(created.id || created.case?.id);
+      } catch (err) {
+        toast('创建演示案件失败: ' + err.message, 'error');
+      }
+    }
+
+    async function seedAllDemos() {
+      try {
+        const res = await api('/api/demo/seed', { method: 'POST', body: JSON.stringify({}) });
+        toast(`已载入 ${res.cases?.length || 3} 个演示场景`, 'success');
+        const firstId = res.cases && res.cases[0] ? (res.cases[0].id || res.cases[0].case?.id) : null;
+        await loadCases(firstId);
+      } catch (err) {
+        toast('载入演示场景失败: ' + err.message, 'error');
+      }
+    }
+
+    function renderCaseDetail() {
+      const d = state.currentDetail;
+      if (!d) return;
+      const c = d.case;
+      const m = c.milestones || {};
+      const [statusLbl, statusCls] = STATUS_LABELS[c.status] || [c.status, 'pill-neutral'];
+      const candidates = d.candidates || [];
+      const evidence = d.evidence || [];
+      const drafts = d.drafts || [];
+      const followups = d.followups || [];
+      const interventions = d.interventions || [];
+      const invSum = d.intervention_summary || {
+        total: interventions.length,
+        pending: interventions.filter(i => !i.resolved).length,
+        resolved: interventions.filter(i => i.resolved).length,
+      };
+      const portal = d.portal;
+
+      const panel = document.getElementById('case-detail-panel');
+
+      // Candidate Disambiguation Block
+      let candidateHtml = '';
+      if (candidates.length > 0 && (c.status === 'needs_disambiguation' || candidates.some(x => !x.selected))) {
+        const isBlocked = c.status === 'needs_disambiguation';
+        candidateHtml = `
+          <div class="card" style="border-color:${isBlocked ? '#f59e0b' : 'var(--border)'};">
+            <div class="card-header">
+              <h3 class="card-title">🔀 候选订单消歧 ${isBlocked ? '<span class="pill pill-warning">已阻止对外发信，请先确认</span>' : ''}</h3>
+            </div>
+            ${isBlocked ? '<div class="banner banner-warning">邮箱中命中多笔相似订单，为防止发错单号或误伤正常账单，系统已暂停对外联系，请从中确认涉事订单：</div>' : ''}
+            ${candidates.map(cand => `
+              <div class="candidate-card ${cand.selected ? 'selected' : ''}">
+                <div>
+                  <div style="font-weight:700; font-size:14px;">
+                    ${esc(cand.merchant)} · 订单号 <code>${esc(cand.order_id)}</code>
+                    ${cand.selected ? '<span class="pill pill-success" style="margin-left:6px;">已选定</span>' : ''}
+                  </div>
+                  <div class="muted" style="margin-top:4px;">
+                    渠道：${esc(CHANNEL_LABELS[cand.channel] || cand.channel)} | 金额：<strong>${esc(cand.currency)} ${Number(cand.amount).toFixed(2)}</strong> | 扣款日期：${esc(cand.charge_date)}
+                  </div>
+                  ${cand.match_reasons?.length ? `<div class="fact-chips">${cand.match_reasons.map(r => `<span class="fact-chip">✓ ${esc(r)}</span>`).join('')}</div>` : ''}
+                  ${cand.conflicts?.length ? `<div class="fact-chips">${cand.conflicts.map(r => `<span class="fact-chip" style="border-color:#fca5a5;color:#b91c1c;">⚠ ${esc(r)}</span>`).join('')}</div>` : ''}
+                  ${cand.source_permalink ? `<div style="margin-top:6px; font-size:12px;"><a href="${esc(cand.source_permalink)}" target="_blank" rel="noopener">🔗 查看原始邮件</a></div>` : ''}
+                </div>
+                <div>
+                  ${!cand.selected ? `<button class="btn btn-warning btn-sm" onclick="confirmCandidate('${esc(cand.id)}')">确认此订单</button>` : ''}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+      }
+
+      // Portal Recommendation Block
+      let portalHtml = '';
+      if (portal) {
+        portalHtml = `
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">🏛️ 官方处理入口与来源</h3>
+              <span class="pill pill-info">核验日期：${esc(portal.verified_at)}</span>
+            </div>
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:10px; font-size:13px;">
+              <div><span class="muted">建议处理方：</span><br/><strong>${esc(portal.handler)}</strong></div>
+              <div><span class="muted">提交方式：</span><br/><strong>${esc(portal.action_type)}</strong></div>
+              <div><span class="muted">官方支持邮箱：</span><br/><code>${esc(portal.support_email || '使用官方表单')}</code></div>
+            </div>
+            <div class="action-bar" style="margin-top:12px;">
+              ${portal.portal_url ? `<a class="btn btn-sm" href="${esc(portal.portal_url)}" target="_blank" rel="noopener">🔗 官方退款/申诉入口</a>` : ''}
+              ${portal.subscription_manage_url ? `<a class="btn btn-sm" href="${esc(portal.subscription_manage_url)}" target="_blank" rel="noopener">🔗 官方订阅管理页</a>` : ''}
+              ${portal.policy_url ? `<a class="btn btn-sm" href="${esc(portal.policy_url)}" target="_blank" rel="noopener">📄 官方退款政策来源</a>` : ''}
+            </div>
+            ${portal.notes ? `<div class="muted" style="margin-top:10px;">说明：${esc(portal.notes)}</div>` : ''}
+          </div>
+        `;
+      }
+
+      // Interventions Block
+      const interventionHtml = `
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">🙋 人工介入次数与原因统计</h3>
+            <span class="pill ${invSum.pending > 0 ? 'pill-warning' : 'pill-success'}">
+              ${invSum.pending > 0 ? `有 ${invSum.pending} 项待确认` : '所有介入均已处理'}
+            </span>
+          </div>
+          <div class="stats-row">
+            <div class="stat-tile">
+              <div class="stat-num">${invSum.total}</div>
+              <div class="stat-lbl">累计人工介入次数</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-num" style="color:var(--warning);">${invSum.pending}</div>
+              <div class="stat-lbl">当前待人工确认</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-num" style="color:var(--success);">${invSum.resolved}</div>
+              <div class="stat-lbl">已完成人工确认</div>
+            </div>
+          </div>
+          ${interventions.length ? `
+            <table>
+              <thead>
+                <tr>
+                  <th>介入原因</th>
+                  <th>说明与要求动作</th>
+                  <th>状态 / 用户选择</th>
+                  <th>时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${interventions.map(inv => `
+                  <tr>
+                    <td><strong>${esc(inv.reason_label || inv.reason)}</strong><div class="muted" style="font-size:11px;">${esc(inv.reason)}</div></td>
+                    <td>${esc(inv.detail)}<div class="muted" style="font-size:12px;">动作：${esc(inv.required_action)}</div></td>
+                    <td>
+                      <span class="pill ${inv.resolved ? 'pill-success' : 'pill-warning'}">${inv.resolved ? '已处理' : '待确认'}</span>
+                      ${inv.user_choice ? `<div class="muted" style="font-size:12px;margin-top:4px;">选择：${esc(inv.user_choice)}</div>` : ''}
+                    </td>
+                    <td class="muted" style="font-size:12px;">${esc((inv.created_at || '').slice(0, 19).replace('T', ' '))}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          ` : '<div class="muted">当前尚未触发人工介入。</div>'}
+        </div>
+      `;
+
+      // Milestones 3-stage Block
+      const msCancelCls = m.renewal_canceled === 'confirmed' ? 'done' : '';
+      const msApproveCls = m.refund_approved === 'full' ? 'done' : (m.refund_approved === 'partial' ? 'partial' : (m.refund_approved === 'denied' ? 'denied' : ''));
+      const msSettledCls = m.refund_settled === 'settled' ? 'done' : '';
+
+      const milestonesHtml = `
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">🎯 三段独立里程碑状态</h3>
+            <span class="muted">取消续费 ≠ 退款获批 ≠ 实际到账，三段独立追踪</span>
+          </div>
+          <div class="milestones-grid">
+            <div class="milestone-box ${msCancelCls}">
+              <div class="milestone-label">阶段 1 · 取消自动续费</div>
+              <div class="milestone-val">${esc(MILESTONE_LABELS[m.renewal_canceled] || m.renewal_canceled || '待确认')}</div>
+              <div class="muted" style="font-size:12px;">${m.renewal_canceled_at ? '时间：' + esc(m.renewal_canceled_at.slice(0, 10)) : '尚未记录时间'}</div>
+              ${m.renewal_canceled !== 'confirmed' ? `<button class="btn btn-sm" style="margin-top:8px;" onclick="updateMilestone({renewal_canceled:'confirmed'})">标记已取消续费</button>` : ''}
+            </div>
+            <div class="milestone-box ${msApproveCls}">
+              <div class="milestone-label">阶段 2 · 退款获批</div>
+              <div class="milestone-val">
+                ${esc(MILESTONE_LABELS[m.refund_approved] || m.refund_approved || '待确认')}
+                ${m.refund_approved_amount != null ? ` (${esc(c.currency)} ${Number(m.refund_approved_amount).toFixed(2)})` : ''}
+              </div>
+              <div class="muted" style="font-size:12px;">${m.refund_approved_at ? '时间：' + esc(m.refund_approved_at.slice(0, 10)) : '等待商家/平台批准'}</div>
+              <div class="action-bar" style="margin-top:8px;">
+                ${m.refund_approved !== 'full' ? `<button class="btn btn-sm" onclick="updateMilestone({refund_approved:'full', refund_approved_amount:${c.amount || 0}})">标记全额获批</button>` : ''}
+              </div>
+            </div>
+            <div class="milestone-box ${msSettledCls}">
+              <div class="milestone-label">阶段 3 · 退款实际到账</div>
+              <div class="milestone-val">${esc(MILESTONE_LABELS[m.refund_settled] || m.refund_settled || '待确认')}</div>
+              <div class="muted" style="font-size:12px;">${m.refund_settled_at ? '到账：' + esc(m.refund_settled_at.slice(0, 10)) : '核对银行/账单入账后确认'}</div>
+              ${m.refund_settled !== 'settled' ? `<button class="btn btn-sm btn-success" style="margin-top:8px;" onclick="updateMilestone({refund_settled:'settled'})">确认已实际到账</button>` : ''}
+            </div>
+          </div>
+        </div>
+      `;
+
+      // Drafts & Followups & Simulation Block
+      const presetReqKey = c.channel === 'google_play' ? 'notion_gp_request_evidence' : 'claude_request_evidence';
+      const draftsHtml = `
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">✉️ 草稿确认预览与跟进操作</h3>
+            <div class="action-bar" style="margin-top:0;">
+              <button class="btn btn-primary btn-sm" onclick="prepareInitialDraft()" ${c.status === 'needs_disambiguation' ? 'disabled' : ''}>📝 生成初始申诉草稿</button>
+              <button class="btn btn-sm" onclick="authorizeFollowup()" ${c.status === 'needs_disambiguation' ? 'disabled' : ''}>⏱️ 授权一次性常规催促</button>
+              <button class="btn btn-sm" onclick="executeFollowup()">🚀 执行已授权催促</button>
+            </div>
+          </div>
+
+          <div class="banner banner-info" style="margin-bottom:12px;">
+            <strong>🧪 演示模拟工具栏（测试客服回复 / 自动回查 / AI 降级回退）：</strong>
+            <div class="action-bar" style="margin-top:8px;">
+              <button class="btn btn-sm" onclick="simulateReply('${presetReqKey}', null)">📩 模拟客服索要补充材料</button>
+              <button class="btn btn-sm" onclick="simulateReply('${presetReqKey}', 'timeout')">⚠️ 模拟客服回复 + AI 失败自动降级</button>
+              <button class="btn btn-sm" onclick="simulateReply('claude_promise_refund', null)">✅ 模拟客服批准全额退款</button>
+              <button class="btn btn-sm" onclick="simulateReply('partial_refund_offer', null)">⚖️ 模拟客服提出部分退款</button>
+              <button class="btn btn-sm" onclick="simulateReply('refusal', null)">🚫 模拟客服拒绝退款</button>
+            </div>
+          </div>
+
+          ${drafts.length ? drafts.map(dr => {
+            const fc = dr.fact_check || { passed: true, mismatches: [] };
+            const genBadge = dr.generated_by === 'ai'
+              ? '<span class="pill pill-purple">云端 AI 生成</span>'
+              : (dr.generated_by === 'rules_fallback'
+                ? '<span class="pill pill-warning">AI 降级回退规则</span>'
+                : '<span class="pill pill-neutral">规则引擎生成</span>');
+            return `
+              <div class="draft-box">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                  <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                    <strong>草稿 #${esc(dr.id.slice(0, 8))}</strong>
+                    ${genBadge}
+                    <span class="pill ${fc.passed ? 'pill-success' : 'pill-danger'}">
+                      ${fc.passed ? '✅ 事实核对通过' : '❌ 存在事实偏差'}
+                    </span>
+                    <span class="pill ${dr.status === 'sent' ? 'pill-success' : 'pill-warning'}">
+                      ${dr.status === 'sent' ? '已发送' : (dr.status === 'pending_confirmation' ? '待确认发送' : esc(dr.status))}
+                    </span>
+                  </div>
+                  ${dr.status !== 'sent' ? `<button class="btn btn-success btn-sm" onclick="confirmSendDraft('${esc(dr.id)}')" ${!fc.passed ? 'disabled title="事实核对未通过，禁止发送"' : ''}>✅ 确认并发送</button>` : `<span class="muted" style="font-size:12px;">Message ID: ${esc(dr.sent_message_id || '')}</span>`}
+                </div>
+                ${dr.confirmation_reason ? `<div class="muted" style="font-size:12px; margin-bottom:8px;">确认门禁原因：${esc(dr.confirmation_reason)}</div>` : ''}
+                ${(!fc.passed && fc.mismatches?.length) ? `<div class="banner banner-danger">事实核对差异：${esc(fc.mismatches.join('；'))}</div>` : ''}
+                <div class="draft-meta">
+                  <span class="muted">收件人</span><div><code>${esc(dr.recipient)}</code></div>
+                  <span class="muted">主题</span><div><strong>${esc(dr.subject)}</strong></div>
+                  <span class="muted">附件</span><div>${dr.attachments?.length ? esc(dr.attachments.join(', ')) : '无'}</div>
+                  <span class="muted">幂等键</span><div><code style="font-size:11px;">${esc(dr.idempotency_key)}</code></div>
+                </div>
+                <div class="draft-body">${esc(dr.body)}</div>
+              </div>
+            `;
+          }).join('') : '<div class="muted">尚未生成草稿，点击上方「生成初始申诉草稿」开始。</div>'}
+
+          ${followups.length ? `
+            <div style="margin-top:14px; border-top:1px solid var(--border); padding-top:12px;">
+              <h4 style="margin:0 0 8px; font-size:13px;">⏱️ 跟进提醒与一次性预授权状态</h4>
+              <table>
+                <thead><tr><th>标题</th><th>计划时间</th><th>一次性预授权</th><th>状态</th></tr></thead>
+                <tbody>
+                  ${followups.map(f => `
+                    <tr>
+                      <td>${esc(f.title)}</td>
+                      <td class="muted">${esc((f.due_at || '').slice(0, 19).replace('T', ' '))}</td>
+                      <td>
+                        ${f.preauth_enabled ? (f.preauth_used ? '<span class="pill pill-neutral">已使用（不可重复发）</span>' : '<span class="pill pill-success">已授权（仅限 1 次）</span>') : '<span class="pill pill-neutral">未授权</span>'}
+                      </td>
+                      <td><span class="pill ${f.status === 'executed' ? 'pill-success' : 'pill-info'}">${esc(f.status)}</span></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          ` : ''}
+        </div>
+      `;
+
+      // Evidence Timeline Block
+      const timelineHtml = `
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">🧾 证据时间线（每条事实均可点击回跳原邮件）</h3>
+            <span class="pill pill-neutral">共 ${evidence.length} 条证据</span>
+          </div>
+          ${evidence.length ? `
+            <div class="timeline">
+              ${evidence.map(ev => {
+                const facts = ev.extracted_facts || {};
+                const factEntries = Object.entries(facts).filter(([, v]) => v !== null && v !== '' && v !== undefined);
+                return `
+                  <div class="timeline-item">
+                    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
+                      <div>
+                        <span class="pill pill-info">${esc(CATEGORY_LABELS[ev.category] || ev.category)}</span>
+                        ${ev.is_sensitive ? '<span class="pill pill-danger">🔒 含敏感材料</span>' : ''}
+                        <strong style="margin-left:6px;">${esc(ev.subject)}</strong>
+                      </div>
+                      <span class="muted" style="font-size:12px;">${esc((ev.date || '').slice(0, 19).replace('T', ' '))}</span>
+                    </div>
+                    <div class="muted" style="font-size:12px; margin:4px 0;">发件人：${esc(ev.sender)}</div>
+                    <div style="font-size:13px; margin:6px 0;">${esc(ev.snippet)}</div>
+                    ${factEntries.length ? `
+                      <div class="fact-chips">
+                        ${factEntries.map(([k, v]) => `<span class="fact-chip"><strong>${esc(k)}</strong>: ${esc(typeof v === 'object' ? JSON.stringify(v) : v)}</span>`).join('')}
+                      </div>
+                    ` : ''}
+                    ${ev.attachments?.length ? `<div class="muted" style="font-size:12px; margin-top:6px;">📎 附件：${esc(ev.attachments.join(', '))}</div>` : ''}
+                    <div style="margin-top:8px; font-size:12px;">
+                      <a href="${esc(ev.permalink || '#')}" target="_blank" rel="noopener">🔗 跳转原始邮件 (${esc(ev.email_id)})</a>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          ` : '<div class="muted">暂无关联邮件证据。</div>'}
+        </div>
+      `;
+
+      // Chargeback Evidence Pack Block
+      let cbHtml = `
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">🏦 发卡行拒付（Chargeback）证据包</h3>
+            <button class="btn btn-warning btn-sm" onclick="prepareChargeback()">📦 生成 Chargeback 证据包预览</button>
+          </div>
+          <div class="muted" style="margin-bottom:10px;">
+            当商家拒绝合理退款、失联或超期未履约时，可先整理结构化证据包供发卡行争议使用。<strong>升级前必须经您明确确认，不会自动向银行提交。</strong>
+          </div>
+      `;
+      if (state.chargebackPack) {
+        const pack = state.chargebackPack;
+        const previewText = pack.markdown_summary || pack.summary_text || JSON.stringify(pack, null, 2);
+        cbHtml += `
+          <div class="banner banner-warning">
+            <strong>⚠️ 升级前人工确认提示：</strong>请核对下方争议金额、订单号、取消记录与沟通过程。发卡行拒付可能导致对应商家账号受限，请确认无误后再升级案件状态。
+          </div>
+          <div class="pre-pack">${esc(previewText)}</div>
+          <div class="action-bar">
+            <button class="btn btn-danger" onclick="confirmChargeback()" ${c.status === 'escalated_chargeback' ? 'disabled' : ''}>
+              ${c.status === 'escalated_chargeback' ? '✅ 已确认升级为发卡行拒付' : '⚠️ 我已核对并确认升级为发卡行拒付（Chargeback）'}
+            </button>
+          </div>
+        `;
+      }
+      cbHtml += '</div>';
+
+      panel.innerHTML = `
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 style="margin:0 0 6px; font-size:18px;">${esc(c.title || c.merchant || '未命名案件')}</h2>
+              <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+                <span class="pill ${statusCls}">${esc(statusLbl)}</span>
+                <span class="pill pill-neutral">${esc(CHANNEL_LABELS[c.channel] || c.channel)}</span>
+                ${c.order_id ? `<span class="pill pill-info">订单号：${esc(c.order_id)}</span>` : ''}
+                ${c.amount != null ? `<span class="pill pill-info">金额：${esc(c.currency)} ${Number(c.amount).toFixed(2)}</span>` : ''}
+                ${c.charge_date ? `<span class="pill pill-neutral">扣款日：${esc(c.charge_date.slice(0, 10))}</span>` : ''}
+                ${c.cancellation_ref ? `<span class="pill pill-success">取消编号：${esc(c.cancellation_ref)}</span>` : ''}
+                <span class="pill ${c.ai_enabled ? 'pill-purple' : 'pill-neutral'}">${c.ai_enabled ? '🤖 AI 增强模式' : '🛡️ 纯规则模式'}</span>
+              </div>
+            </div>
+          </div>
+          <div class="muted" style="margin-top:4px;"><strong>用户描述：</strong>${esc(c.user_description)}</div>
+          ${c.ai_fallback_notice ? `<div class="banner banner-warning" style="margin-top:12px; margin-bottom:0;"><strong>⚠️ AI 自动降级通知：</strong>${esc(c.ai_fallback_notice)}</div>` : ''}
+        </div>
+        ${candidateHtml}
+        ${interventionHtml}
+        ${milestonesHtml}
+        ${portalHtml}
+        ${draftsHtml}
+        ${timelineHtml}
+        ${cbHtml}
+      `;
+    }
+
+    async function confirmCandidate(candidateId) {
+      try {
+        const res = await api(`/api/cases/${encodeURIComponent(state.currentCaseId)}/confirm-candidate`, {
+          method: 'POST',
+          body: JSON.stringify({ candidate_id: candidateId }),
+        });
+        state.currentDetail = res;
+        toast('已确认涉事订单，解除发信阻塞', 'success');
+        await loadCases(state.currentCaseId);
+      } catch (err) {
+        toast('确认候选订单失败: ' + err.message, 'error');
+      }
+    }
+
+    async function prepareInitialDraft() {
+      try {
+        const res = await api(`/api/cases/${encodeURIComponent(state.currentCaseId)}/drafts/initial`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        if (res.case_summary) state.currentDetail = res.case_summary;
+        toast('初始申诉草稿已生成并完成事实核对', 'success');
+        await loadCases(state.currentCaseId);
+      } catch (err) {
+        toast('生成草稿失败: ' + err.message, 'error');
+      }
+    }
+
+    async function confirmSendDraft(draftId) {
+      try {
+        const res = await api(`/api/cases/${encodeURIComponent(state.currentCaseId)}/drafts/${encodeURIComponent(draftId)}/send`, {
+          method: 'POST',
+          body: JSON.stringify({ user_confirmed: true }),
+        });
+        if (res.case_summary) state.currentDetail = res.case_summary;
+        toast(res.duplicate_prevented ? '该草稿已发送过，幂等保护已拦截重复发送' : '草稿已确认发送', 'success');
+        await loadCases(state.currentCaseId);
+      } catch (err) {
+        toast('发送草稿失败: ' + err.message, 'error');
+      }
+    }
+
+    async function authorizeFollowup() {
+      try {
+        await api(`/api/cases/${encodeURIComponent(state.currentCaseId)}/followups/preauth`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        toast('已授权一次性常规催促（仅允许自动发送 1 次）', 'success');
+        await loadCases(state.currentCaseId);
+      } catch (err) {
+        toast('授权催促失败: ' + err.message, 'error');
+      }
+    }
+
+    async function executeFollowup() {
+      try {
+        const res = await api(`/api/cases/${encodeURIComponent(state.currentCaseId)}/followups/execute`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        toast(res.sent ? '已执行一次性预授权催促' : (res.reason || '未执行（已用尽或未授权）'), res.sent ? 'success' : 'info');
+        await loadCases(state.currentCaseId);
+      } catch (err) {
+        toast('执行催促失败: ' + err.message, 'error');
+      }
+    }
+
+    async function simulateReply(preset, simulateAiFailure) {
+      try {
+        const res = await api(`/api/cases/${encodeURIComponent(state.currentCaseId)}/simulate-reply`, {
+          method: 'POST',
+          body: JSON.stringify({ preset, simulate_ai_failure: simulateAiFailure }),
+        });
+        if (res.fallback_triggered) {
+          toast('AI 调用失败，已安全降级至规则引擎并生成草稿', 'info');
+        } else {
+          toast('已同步模拟客服回复并完成处理', 'success');
+        }
+        await loadCases(state.currentCaseId);
+      } catch (err) {
+        toast('模拟客服回复失败: ' + err.message, 'error');
+      }
+    }
+
+    async function updateMilestone(payload) {
+      try {
+        await api(`/api/cases/${encodeURIComponent(state.currentCaseId)}/milestones`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        toast('里程碑状态已更新', 'success');
+        await loadCases(state.currentCaseId);
+      } catch (err) {
+        toast('更新里程碑失败: ' + err.message, 'error');
+      }
+    }
+
+    async function prepareChargeback() {
+      try {
+        const res = await api(`/api/cases/${encodeURIComponent(state.currentCaseId)}/chargeback/prepare`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        state.chargebackPack = res.pack || res;
+        if (res.case_summary) state.currentDetail = res.case_summary;
+        toast('Chargeback 证据包已生成，请核对后确认', 'success');
+        renderCaseDetail();
+      } catch (err) {
+        toast('生成证据包失败: ' + err.message, 'error');
+      }
+    }
+
+    async function confirmChargeback() {
+      try {
+        const res = await api(`/api/cases/${encodeURIComponent(state.currentCaseId)}/chargeback/confirm`, {
+          method: 'POST',
+          body: JSON.stringify({ user_confirmed: true }),
+        });
+        state.currentDetail = res;
+        toast('已确认升级为发卡行拒付（Chargeback）', 'success');
+        await loadCases(state.currentCaseId);
+      } catch (err) {
+        toast('确认升级失败: ' + err.message, 'error');
+      }
+    }
+
+    // AI Modal
+    async function openAiModal() {
+      await loadStatus();
+      const s = state.status || {};
+      document.getElementById('ai-notice-text').textContent = s.data_transmission_notice || '';
+      document.getElementById('ai-api-key').value = '';
+      document.getElementById('ai-key-hint').textContent = s.ai_key_configured
+        ? '当前状态：本地已保存 API Key（出于安全原因不回显明文）。'
+        : '当前状态：尚未配置 API Key，将默认使用本地纯规则引擎。';
+      document.getElementById('ai-base-url').value = s.ai_provider_config?.base_url || 'https://api.openai.com/v1';
+      document.getElementById('ai-model').value = s.ai_provider_config?.model || 'gpt-4o-mini';
+      document.getElementById('ai-consent-checkbox').checked = !!s.ai_consent_granted;
+      document.getElementById('ai-modal').classList.add('open');
+    }
+
+    function closeAiModal() {
+      document.getElementById('ai-modal').classList.remove('open');
+    }
+
+    async function saveAiSettings(e) {
+      e.preventDefault();
+      const apiKey = document.getElementById('ai-api-key').value.trim();
+      const baseUrl = document.getElementById('ai-base-url').value.trim();
+      const model = document.getElementById('ai-model').value.trim();
+      const consent = document.getElementById('ai-consent-checkbox').checked;
+      try {
+        await api('/api/settings/ai-key', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'save',
+            api_key: apiKey || null,
+            base_url: baseUrl || null,
+            model: model || null,
+            consent_granted: consent,
+          }),
+        });
+        toast('AI 配置已安全保存至本地', 'success');
+        closeAiModal();
+        await loadStatus();
+      } catch (err) {
+        toast('保存 AI 配置失败: ' + err.message, 'error');
+      }
+    }
+
+    async function deleteAiKey() {
+      try {
+        await api('/api/settings/ai-key', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'delete' }),
+        });
+        toast('本地 AI 密钥已清除', 'success');
+        closeAiModal();
+        await loadStatus();
+      } catch (err) {
+        toast('清除密钥失败: ' + err.message, 'error');
+      }
+    }
+
+    // Knowledge Base
+    async function loadKnowledge() {
+      try {
+        const kb = await api('/api/knowledge');
+        state.knowledge = kb;
+        const rules = kb.official_rules || {};
+        document.getElementById('kb-rules-updated').textContent = rules.last_updated ? `规则库更新时间：${rules.last_updated}` : '';
+
+        const channels = rules.channels || {};
+        document.getElementById('kb-channels').innerHTML = Object.entries(channels).map(([key, ch]) => `
+          <div class="draft-box">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <strong>${esc(ch.name || key)}</strong>
+              <span class="pill pill-info">${esc(key)}</span>
+            </div>
+            <p class="muted" style="margin:6px 0;">${esc(ch.processor_role || '')}</p>
+            ${ch.rules ? ch.rules.map(r => `
+              <div style="border-top:1px solid var(--border); padding-top:8px; margin-top:8px; font-size:12.5px;">
+                <div><strong>${esc(r.title)}</strong></div>
+                <div class="muted">核验日期：${esc(r.verified_at)} | <a href="${esc(r.portal_url)}" target="_blank">官方入口</a> · <a href="${esc(r.policy_url)}" target="_blank">官方政策</a></div>
+                <div class="muted">${esc(r.notes || '')}</div>
+              </div>
+            `).join('') : `
+              <div class="muted" style="font-size:12.5px;">
+                核验日期：${esc(ch.verified_at || '')} |
+                ${ch.general_lookup_url ? `<a href="${esc(ch.general_lookup_url)}" target="_blank">Stripe 扣款查询</a> · ` : ''}
+                ${ch.policy_url ? `<a href="${esc(ch.policy_url)}" target="_blank">官方说明</a>` : ''}
+              </div>
+            `}
+          </div>
+        `).join('');
+
+        const merchants = rules.merchants || {};
+        document.getElementById('kb-merchants').innerHTML = Object.entries(merchants).map(([k, m]) => `
+          <div class="draft-box">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong>${esc(m.display_name || k)}</strong>
+              <span class="muted" style="font-size:11.5px;">核验：${esc(m.verified_at || '')}</span>
+            </div>
+            <div class="muted" style="font-size:12.5px; margin:6px 0;">
+              渠道：${esc((m.billing_channels || []).join(', '))} | 邮箱：<code>${esc(m.support_channel?.email || '-')}</code>
+            </div>
+            <div style="font-size:12.5px; margin-bottom:8px;">${esc(m.notes || '')}</div>
+            <div style="font-size:12px; display:flex; gap:10px; flex-wrap:wrap;">
+              ${m.subscription_manage_url ? `<a href="${esc(m.subscription_manage_url)}" target="_blank">订阅管理</a>` : ''}
+              ${m.support_channel?.portal_url ? `<a href="${esc(m.support_channel.portal_url)}" target="_blank">官方支持</a>` : ''}
+              ${m.refund_policy_url ? `<a href="${esc(m.refund_policy_url)}" target="_blank">退款政策</a>` : ''}
+            </div>
+          </div>
+        `).join('');
+
+        const playbooks = (kb.playbooks && kb.playbooks.playbooks) ? kb.playbooks.playbooks : (kb.playbooks || {});
+        document.getElementById('kb-playbooks').innerHTML = Object.entries(playbooks).map(([k, pb]) => `
+          <div class="draft-box">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <strong>${esc(pb.label || k)}</strong>
+              <span class="pill ${pb.requires_user_confirmation ? 'pill-warning' : 'pill-success'}">
+                ${pb.requires_user_confirmation ? '需人工确认' : '可自动准备'}
+              </span>
+            </div>
+            <p class="muted" style="font-size:12.5px; margin:6px 0;">${esc(pb.description || '')}</p>
+            <div style="font-size:12.5px;"><strong>门禁条件：</strong>${esc(pb.confirmation_trigger || '')}</div>
+            <div style="font-size:12.5px; margin-top:4px;"><strong>建议下一步：</strong>${esc(pb.recommended_next_step || '')}</div>
+          </div>
+        `).join('');
+
+        const casesLib = Array.isArray(kb.cases_library) ? kb.cases_library : (kb.cases_library?.cases || []);
+        document.getElementById('kb-cases').innerHTML = casesLib.map(cs => {
+          const outCls = cs.outcome === 'full_refund' ? 'pill-success' : (cs.outcome === 'partial_refund' ? 'pill-warning' : 'pill-danger');
+          const srcCls = cs.source_type === 'simulated' ? 'pill-purple' : 'pill-info';
+          const srcTxt = cs.source_type === 'simulated' ? '模拟案例' : '官方政策参考';
+          return `
+            <div class="draft-box">
+              <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
+                <span class="pill ${outCls}">${esc(cs.outcome_label || cs.outcome)}</span>
+                <span class="pill ${srcCls}">${esc(srcTxt)}</span>
+                <span class="pill pill-neutral">${esc(cs.merchant || '')}</span>
+              </div>
+              <div style="font-weight:700; font-size:14px; margin-bottom:6px;">${esc(cs.title)}</div>
+              <p style="font-size:13px; margin:6px 0;">${esc(cs.summary)}</p>
+              <div class="muted" style="font-size:12px; margin-bottom:6px;">${esc(cs.source_note || '')}</div>
+              ${cs.key_lessons?.length ? `<ul style="margin:6px 0; padding-left:18px; font-size:12.5px;">${cs.key_lessons.map(l => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}
+              <div class="muted" style="font-size:12px; margin-top:6px;">
+                核验日期：${esc(cs.verified_at || '')}
+                ${cs.source_url ? ` · <a href="${esc(cs.source_url)}" target="_blank">参考来源</a>` : ''}
+              </div>
+            </div>
+          `;
+        }).join('');
+      } catch (err) {
+        toast('加载经验库失败: ' + err.message, 'error');
+      }
+    }
+
+    // Init
+    (async function init() {
+      await loadStatus();
+      await loadCases();
+    })();
+  </script>
+</body>
+</html>
