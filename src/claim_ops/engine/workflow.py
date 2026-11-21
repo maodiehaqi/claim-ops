@@ -949,6 +949,21 @@ class DisputeWorkflow:
             has_sensitive_evidence=has_sensitive,
         )
 
+        if result.get("ambiguous_outcome"):
+            self._log_event(
+                case.id,
+                "send_uncertain_blocked",
+                result.get("error") or "发信结果不明确，已保留原子占位并拒绝盲目重试，请人工核对已发送邮件。",
+                {
+                    "draft_id": draft.id,
+                    "send_state": result.get("send_state"),
+                    "message_id": result.get("message_id"),
+                    "requires_manual_reconcile": True,
+                },
+            )
+            if not result.get("sent"):
+                return result
+
         if result.get("deduplicated") or not result.get("sent"):
             return result
 
@@ -1071,6 +1086,19 @@ class DisputeWorkflow:
         # Pick the most recent preauth followup
         target = preauth_list[-1]
         result = self.dispatch.execute_preauthorized_followup(case, target)
+
+        if result.get("ambiguous_outcome"):
+            self._log_event(
+                case.id,
+                "followup_uncertain_blocked",
+                result.get("error") or "催办发信结果不明确，已保留原子占位并拒绝盲目重试，请人工核对已发送邮件。",
+                {
+                    "followup_id": target.id,
+                    "send_state": result.get("send_state"),
+                    "message_id": result.get("message_id"),
+                    "requires_manual_reconcile": True,
+                },
+            )
 
         if result.get("sent"):
             sent_msg: EmailMessage = result["message"]

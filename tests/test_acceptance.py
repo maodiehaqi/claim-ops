@@ -783,3 +783,209 @@ def test_8_fastapi_smoke_test(tmp_path: Path) -> None:
     case_obj = created.get("case", created)
     assert case_obj.get("id")
     assert case_obj.get("order_id") == "INV-CLAUDE-2026-1001"
+
+
+# ---------------------------------------------------------------------------
+# Test 9: Concurrent Dispatch Atomic Reservation (No TOCTOU Double-Send)
+# ---------------------------------------------------------------------------
+
+
+def test_9_concurrent_dispatch_atomic_reservation(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    from claim_ops.engine.dispatch import DispatchService
+
+    class SlowMockMail(MockGmailProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.send_call_count = 0
+            self._count_lock = threading.Lock()
+
+        def send_email(self, to, subject, body, thread_id=None, attachments=None):
+            # Artificial latency widens the window where a non-atomic check-then-send would race
+            time.sleep(0.08)
+            with self._count_lock:
+                self.send_call_count += 1
+            return super().send_email(
+                to=to,
+                subject=subject,
+                body=body,
+                thread_id=thread_id,
+                attachments=attachments,
+            )
+
+    db_file = tmp_path / "concurrent_dispatch.db"
+    db = Database(db_file)
+    mail = SlowMockMail()
+    kb = KnowledgeBase()
+    workflow = DisputeWorkflow(db=db, mail=mail, kb=kb, ai_service=None)
+
+    case = workflow.create_case_from_description(
+        "Claude Pro 取消续费后仍然被 Stripe 扣了 $20",
+        ai_enabled=False,
+    )
+    draft = workflow.prepare_initial_draft(case.id)
+
+    # 1) Fire 4 concurrent threads attempting to send the exact same confirmed draft
+    workers = 4
+    barrier = threading.Barrier(workers)
+    draft_results: list[dict] = []
+    res_lock = threading.Lock()
+
+    def _run_draft_send() -> None:
+        # Each worker uses its own Database connection to the same SQLite file
+        local_db = Database(db_file)
+        local_dispatch = DispatchService(local_db, mail)
+        try:
+            barrier.wait()
+            res = local_dispatch.send_draft(case, draft, user_confirmed=True)
+            with res_lock:
+                draft_results.append(res)
+        finally:
+            local_db.close()
+
+    threads = [threading.Thread(target=_run_draft_send) for _ in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert mail.send_call_count == 1
+    assert len(mail.sent_messages) == 1
+    sent_count = sum(1 for r in draft_results if r.get("sent") is True)
+    blocked_count = sum(1 for r in draft_results if r.get("sent") is False and r.get("deduplicated") is True)
+    assert sent_count == 1
+    assert blocked_count == workers - 1
+
+    # Sync case thread/recipient so preauth follow-up can run
+    sent_msg = mail.sent_messages[0]
+    case = case.model_copy(
+        update={
+            "primary_thread_id": sent_msg.thread_id,
+            "support_recipient": draft.recipient,
+        }
+    )
+    db.save_case(case)
+    followup = workflow.authorize_one_time_followup(case.id)
+
+    # 2) Fire 4 concurrent threads attempting to execute the one-time preauth follow-up
+    fu_barrier = threading.Barrier(workers)
+    fu_results: list[dict] = []
+
+    def _run_followup_send() -> None:
+        local_db = Database(db_file)
+        local_dispatch = DispatchService(local_db, mail)
+        try:
+            fu_barrier.wait()
+            res = local_dispatch.execute_preauthorized_followup(case, followup)
+            with res_lock:
+                fu_results.append(res)
+        finally:
+            local_db.close()
+
+    fu_threads = [threading.Thread(target=_run_followup_send) for _ in range(workers)]
+    for t in fu_threads:
+        t.start()
+    for t in fu_threads:
+        t.join()
+
+    assert mail.send_call_count == 2
+    assert len(mail.sent_messages) == 2
+    assert sum(1 for r in fu_results if r.get("sent") is True) == 1
+    assert sum(1 for r in fu_results if r.get("sent") is False and r.get("already_executed") is True) == workers - 1
+    db.close()
+
+
+# ---------------------------------------------------------------------------
+# Test 10: Post-Send Local Write Failure & Uncertain Outcome (No Blind Retry)
+# ---------------------------------------------------------------------------
+
+
+def test_10_post_send_crash_and_uncertain_outcome_no_blind_retry(tmp_path: Path) -> None:
+    from claim_ops.engine.dispatch import DispatchService
+
+    # --- Subcase A: send_email() succeeds, then local persistence crashes ---
+    db_file_a = tmp_path / "crash_after_send.db"
+    db_a = Database(db_file_a)
+    mail_a = MockGmailProvider()
+    kb = KnowledgeBase()
+    wf_a = DisputeWorkflow(db=db_a, mail=mail_a, kb=kb, ai_service=None)
+
+    case_a = wf_a.create_case_from_description(
+        "Claude Pro 取消续费后仍然被 Stripe 扣了 $20",
+        ai_enabled=False,
+    )
+    draft_a = wf_a.prepare_initial_draft(case_a.id)
+
+    # Inject a local DB failure right after mail.send_email() succeeds
+    orig_finalize = db_a.finalize_send_key
+
+    def _boom_finalize(key: str, msg_id: str) -> None:
+        raise OSError("Simulated disk I/O crash during post-send local commit")
+
+    db_a.finalize_send_key = _boom_finalize  # type: ignore[method-assign]
+    dispatch_a = DispatchService(db_a, mail_a)
+    first_res = dispatch_a.send_draft(case_a, draft_a, user_confirmed=True)
+
+    assert len(mail_a.sent_messages) == 1
+    assert first_res["sent"] is True
+    assert first_res["post_send_persist_failed"] is True
+    assert first_res["ambiguous_outcome"] is True
+    assert first_res["requires_manual_reconcile"] is True
+
+    # Restore DB / simulate process restart opening a fresh Database handle on the same file
+    db_a.finalize_send_key = orig_finalize  # type: ignore[method-assign]
+    db_a.close()
+
+    restarted_db = Database(db_file_a)
+    record = restarted_db.get_send_record(draft_a.idempotency_key)
+    assert record is not None
+    assert record["status"] in ("reserved", "uncertain")
+
+    retry_dispatch = DispatchService(restarted_db, mail_a)
+    retry_res = retry_dispatch.send_draft(case_a, draft_a, user_confirmed=True)
+    # MUST NOT blindly re-send!
+    assert retry_res["sent"] is False
+    assert retry_res["deduplicated"] is True
+    assert retry_res["ambiguous_outcome"] is True
+    assert retry_res["requires_manual_reconcile"] is True
+    assert len(mail_a.sent_messages) == 1
+    restarted_db.close()
+
+    # --- Subcase B: send_email() raises network TimeoutError (delivery uncertain) ---
+    class TimeoutMailProvider(MockGmailProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.attempts = 0
+
+        def send_email(self, to, subject, body, thread_id=None, attachments=None):
+            self.attempts += 1
+            raise TimeoutError("Gmail API timed out after request transmission")
+
+    db_file_b = tmp_path / "timeout_send.db"
+    db_b = Database(db_file_b)
+    mail_b = TimeoutMailProvider()
+    wf_b = DisputeWorkflow(db=db_b, mail=mail_b, kb=kb, ai_service=None)
+
+    case_b = wf_b.create_case_from_description(
+        "Notion Plus 在 Google Play 上被扣了 $10",
+        ai_enabled=False,
+    )
+    draft_b = wf_b.prepare_initial_draft(case_b.id)
+
+    res_timeout = wf_b.confirm_and_send_draft(case_b.id, draft_b.id, user_confirmed=True)
+    assert mail_b.attempts == 1
+    assert res_timeout["sent"] is False
+    assert res_timeout["ambiguous_outcome"] is True
+    assert res_timeout["requires_manual_reconcile"] is True
+    assert res_timeout["send_state"] == "uncertain"
+
+    # Retrying after an uncertain timeout MUST NOT blindly call send_email() again
+    res_retry = wf_b.confirm_and_send_draft(case_b.id, draft_b.id, user_confirmed=True)
+    assert mail_b.attempts == 1
+    assert res_retry["sent"] is False
+    assert res_retry["deduplicated"] is True
+    assert res_retry["ambiguous_outcome"] is True
+    assert res_retry["requires_manual_reconcile"] is True
+    db_b.close()

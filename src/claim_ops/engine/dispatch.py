@@ -159,6 +159,52 @@ class DispatchService:
         self.mail = mail
         self.guard = guard or OutboundGuard()
 
+    @staticmethod
+    def _build_blocked_result(
+        existing: dict[str, Any],
+        *,
+        is_followup: bool,
+        target_id: str,
+        fallback_message_id: str | None = None,
+    ) -> dict[str, Any]:
+        status = existing.get("status", "sent")
+        existing_id = existing.get("message_id") or fallback_message_id or None
+        id_field = "followup_id" if is_followup else "draft_id"
+
+        if status == "sent":
+            res: dict[str, Any] = {
+                "sent": False,
+                "deduplicated": True,
+                "ambiguous_outcome": False,
+                "requires_manual_reconcile": False,
+                "send_state": "sent",
+                "message_id": existing_id,
+                id_field: target_id,
+            }
+            if is_followup:
+                res["already_executed"] = True
+            return res
+
+        # status is 'reserved' (concurrent in-flight or mid-send crash) or 'uncertain'
+        err_detail = existing.get("error_detail") or ""
+        res = {
+            "sent": False,
+            "deduplicated": True,
+            "ambiguous_outcome": True,
+            "requires_manual_reconcile": True,
+            "send_state": status,
+            "message_id": existing_id,
+            "error": (
+                f"Outbound send is already in state '{status}'; refusing blind retry to "
+                f"prevent duplicate external email. Please check Sent folder / reconcile manually."
+                + (f" Detail: {err_detail}" if err_detail else "")
+            ),
+            id_field: target_id,
+        }
+        if is_followup:
+            res["already_executed"] = True
+        return res
+
     def send_draft(
         self,
         case: DisputeCase,
@@ -168,18 +214,18 @@ class DispatchService:
         has_sent_before: bool = False,
         has_sensitive_evidence: bool = False,
     ) -> dict[str, Any]:
-        """Send a draft email with strict idempotency and confirmation gating."""
-        # 1. Strict idempotency check BEFORE calling mail.send_email()
-        if self.db.has_sent_key(draft.idempotency_key):
-            existing_id = self.db.get_sent_message_id(draft.idempotency_key) or draft.sent_message_id
-            return {
-                "sent": False,
-                "deduplicated": True,
-                "message_id": existing_id,
-                "draft_id": draft.id,
-            }
+        """Send a draft email with persistent atomic reservation and confirmation gating."""
+        # 1. Fast-path check for an already recorded reservation/send (before confirmation UI)
+        existing_record = self.db.get_send_record(draft.idempotency_key)
+        if existing_record is not None:
+            return self._build_blocked_result(
+                existing_record,
+                is_followup=False,
+                target_id=draft.id,
+                fallback_message_id=draft.sent_message_id,
+            )
 
-        # 2. Programmatic confirmation gate
+        # 2. Programmatic confirmation gate (must NOT reserve key when unconfirmed)
         requires_confirm, reason, detail = self.guard.evaluate_confirmation_requirement(
             case,
             draft,
@@ -199,17 +245,47 @@ class DispatchService:
                 "draft_id": draft.id,
             }
 
-        # 3. Perform outbound send
-        sent_msg = self.mail.send_email(
-            to=draft.recipient,
-            subject=draft.subject,
-            body=draft.body,
-            thread_id=draft.thread_id,
-            attachments=list(draft.attachments),
-        )
+        # 3. Persistent atomic reservation BEFORE calling mail.send_email()
+        acquired, record = self.db.reserve_send_key(draft.idempotency_key)
+        if not acquired:
+            return self._build_blocked_result(
+                record,
+                is_followup=False,
+                target_id=draft.id,
+                fallback_message_id=draft.sent_message_id,
+            )
 
-        # 4. Record idempotency key & persist sent draft state
-        self.db.record_sent_key(draft.idempotency_key, sent_msg.id)
+        # 4. Perform outbound send; on exception, outcome is uncertain -> NEVER release key
+        try:
+            sent_msg = self.mail.send_email(
+                to=draft.recipient,
+                subject=draft.subject,
+                body=draft.body,
+                thread_id=draft.thread_id,
+                attachments=list(draft.attachments),
+            )
+        except Exception as exc:
+            try:
+                self.db.mark_send_uncertain(draft.idempotency_key, str(exc))
+            except Exception:
+                pass
+            return {
+                "sent": False,
+                "deduplicated": False,
+                "requires_confirmation": False,
+                "ambiguous_outcome": True,
+                "requires_manual_reconcile": True,
+                "send_state": "uncertain",
+                "error": (
+                    f"Outbound send raised an error with uncertain delivery outcome "
+                    f"(reservation retained; refusing automatic retry): {exc}"
+                ),
+                "draft_id": draft.id,
+                "preview": preview,
+            }
+
+        # 5. Finalize reservation & persist sent draft state; if local write fails,
+        # the persisted 'reserved'/'uncertain' row still prevents duplicate retries.
         updated_draft = draft.model_copy(
             update={
                 "status": "sent",
@@ -218,12 +294,45 @@ class DispatchService:
                 "sent_at": sent_msg.date or _utc_now(),
             }
         )
-        self.db.save_draft(updated_draft)
+        try:
+            self.db.finalize_send_key(draft.idempotency_key, sent_msg.id)
+            self.db.save_draft(updated_draft)
+        except Exception as exc:
+            try:
+                self.db.mark_send_uncertain(
+                    draft.idempotency_key,
+                    f"post_send_persist_failed: {exc}",
+                    message_id=sent_msg.id,
+                )
+            except Exception:
+                pass
+            return {
+                "sent": True,
+                "deduplicated": False,
+                "requires_confirmation": False,
+                "post_send_persist_failed": True,
+                "ambiguous_outcome": True,
+                "requires_manual_reconcile": True,
+                "send_state": "uncertain",
+                "message_id": sent_msg.id,
+                "thread_id": sent_msg.thread_id,
+                "message": sent_msg,
+                "draft": updated_draft,
+                "draft_id": updated_draft.id,
+                "preview": preview,
+                "error": (
+                    f"Email was sent (message_id={sent_msg.id}), but local persistence failed: {exc}. "
+                    f"Atomic reservation remains persisted to block duplicate retries."
+                ),
+            }
 
         return {
             "sent": True,
             "deduplicated": False,
             "requires_confirmation": False,
+            "ambiguous_outcome": False,
+            "requires_manual_reconcile": False,
+            "send_state": "sent",
             "message_id": sent_msg.id,
             "thread_id": sent_msg.thread_id,
             "message": sent_msg,
@@ -242,21 +351,26 @@ class DispatchService:
     ) -> dict[str, Any]:
         """Execute a one-time pre-authorized routine follow-up AT MOST ONCE.
 
-        Sends only in the original thread_id to the original support recipient.
-        Any retry or second invocation returns {"sent": False, "already_executed": True}.
+        Uses persistent atomic reservation before external send so concurrent
+        workers or crash-after-send retries NEVER double-send.
         """
-        # 1. Strict one-time & idempotency guard
-        if (
-            followup.preauth_used
-            or followup.status == "executed"
-            or self.db.has_sent_key(followup.idempotency_key)
-        ):
-            existing_id = self.db.get_sent_message_id(followup.idempotency_key)
+        # 1. Fast-path guard for already executed / reserved follow-up
+        existing_record = self.db.get_send_record(followup.idempotency_key)
+        if existing_record is not None:
+            return self._build_blocked_result(
+                existing_record,
+                is_followup=True,
+                target_id=followup.id,
+            )
+        if followup.preauth_used or followup.status == "executed":
             return {
                 "sent": False,
                 "already_executed": True,
                 "deduplicated": True,
-                "message_id": existing_id,
+                "ambiguous_outcome": False,
+                "requires_manual_reconcile": False,
+                "send_state": "sent",
+                "message_id": None,
                 "followup_id": followup.id,
             }
 
@@ -313,18 +427,45 @@ class DispatchService:
             f"Thank you for your assistance.\n"
         )
 
-        # 5. Send in original thread to original recipient (no attachments)
-        sent_msg = self.mail.send_email(
-            to=recipient,
-            subject=final_subject,
-            body=final_body,
-            thread_id=thread_id,
-            attachments=[],
-        )
+        # 5. Persistent atomic reservation BEFORE calling mail.send_email()
+        acquired, record = self.db.reserve_send_key(followup.idempotency_key)
+        if not acquired:
+            return self._build_blocked_result(
+                record,
+                is_followup=True,
+                target_id=followup.id,
+            )
 
-        # 6. Mark as used/executed & record idempotency key
+        # 6. Send in original thread to original recipient (no attachments)
+        try:
+            sent_msg = self.mail.send_email(
+                to=recipient,
+                subject=final_subject,
+                body=final_body,
+                thread_id=thread_id,
+                attachments=[],
+            )
+        except Exception as exc:
+            try:
+                self.db.mark_send_uncertain(followup.idempotency_key, str(exc))
+            except Exception:
+                pass
+            return {
+                "sent": False,
+                "already_executed": False,
+                "deduplicated": False,
+                "ambiguous_outcome": True,
+                "requires_manual_reconcile": True,
+                "send_state": "uncertain",
+                "error": (
+                    f"Follow-up send raised an error with uncertain delivery outcome "
+                    f"(reservation retained; refusing automatic retry): {exc}"
+                ),
+                "followup_id": followup.id,
+            }
+
+        # 7. Finalize reservation & mark follow-up executed
         now = _utc_now()
-        self.db.record_sent_key(followup.idempotency_key, sent_msg.id)
         updated_followup = followup.model_copy(
             update={
                 "preauth_used": True,
@@ -334,12 +475,44 @@ class DispatchService:
                 "executed_at": now,
             }
         )
-        self.db.save_followup(updated_followup)
+        try:
+            self.db.finalize_send_key(followup.idempotency_key, sent_msg.id)
+            self.db.save_followup(updated_followup)
+        except Exception as exc:
+            try:
+                self.db.mark_send_uncertain(
+                    followup.idempotency_key,
+                    f"post_send_persist_failed: {exc}",
+                    message_id=sent_msg.id,
+                )
+            except Exception:
+                pass
+            return {
+                "sent": True,
+                "already_executed": False,
+                "deduplicated": False,
+                "post_send_persist_failed": True,
+                "ambiguous_outcome": True,
+                "requires_manual_reconcile": True,
+                "send_state": "uncertain",
+                "message_id": sent_msg.id,
+                "thread_id": sent_msg.thread_id,
+                "message": sent_msg,
+                "followup": updated_followup,
+                "followup_id": updated_followup.id,
+                "error": (
+                    f"Follow-up was sent (message_id={sent_msg.id}), but local persistence failed: {exc}. "
+                    f"Atomic reservation remains persisted to block duplicate retries."
+                ),
+            }
 
         return {
             "sent": True,
             "already_executed": False,
             "deduplicated": False,
+            "ambiguous_outcome": False,
+            "requires_manual_reconcile": False,
+            "send_state": "sent",
             "message_id": sent_msg.id,
             "thread_id": sent_msg.thread_id,
             "message": sent_msg,

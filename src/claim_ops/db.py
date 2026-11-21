@@ -124,11 +124,31 @@ class Database:
 
                 CREATE TABLE IF NOT EXISTS sent_idempotency (
                     idempotency_key TEXT PRIMARY KEY,
-                    message_id TEXT NOT NULL,
-                    created_at TEXT NOT NULL
+                    status TEXT NOT NULL DEFAULT 'sent',
+                    message_id TEXT NOT NULL DEFAULT '',
+                    error_detail TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT ''
                 );
                 """
             )
+            # Lightweight forward-compatible migration for existing DB files
+            cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(sent_idempotency)").fetchall()
+            }
+            if "status" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE sent_idempotency ADD COLUMN status TEXT NOT NULL DEFAULT 'sent'"
+                )
+            if "error_detail" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE sent_idempotency ADD COLUMN error_detail TEXT NOT NULL DEFAULT ''"
+                )
+            if "updated_at" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE sent_idempotency ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''"
+                )
             self._conn.commit()
 
     def close(self) -> None:
@@ -499,6 +519,101 @@ class Database:
             )
             self._conn.commit()
 
+    def reserve_send_key(self, idempotency_key: str) -> tuple[bool, dict]:
+        """Atomically persist a 'reserved' outbox claim BEFORE calling external mail send.
+
+        Uses SQLite PRIMARY KEY uniqueness with INSERT OR IGNORE so concurrent
+        threads or processes cannot both acquire the same idempotency_key.
+        Returns (True, record) if acquired, or (False, existing_record) if already claimed.
+        """
+        now = _utc_now()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT OR IGNORE INTO sent_idempotency
+                    (idempotency_key, status, message_id, error_detail, created_at, updated_at)
+                VALUES (?, 'reserved', '', '', ?, ?)
+                """,
+                (idempotency_key, now, now),
+            )
+            self._conn.commit()
+            acquired = cur.rowcount == 1
+            row = self._conn.execute(
+                """
+                SELECT idempotency_key, status, message_id, error_detail, created_at, updated_at
+                FROM sent_idempotency
+                WHERE idempotency_key = ?
+                """,
+                (idempotency_key,),
+            ).fetchone()
+        record = dict(row) if row is not None else {
+            "idempotency_key": idempotency_key,
+            "status": "reserved",
+            "message_id": "",
+            "error_detail": "",
+            "created_at": now,
+            "updated_at": now,
+        }
+        return acquired, record
+
+    def finalize_send_key(self, idempotency_key: str, message_id: str) -> None:
+        """Mark a reserved idempotency key as definitively 'sent' with its provider message_id."""
+        now = _utc_now()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO sent_idempotency
+                    (idempotency_key, status, message_id, error_detail, created_at, updated_at)
+                VALUES (?, 'sent', ?, '', ?, ?)
+                ON CONFLICT(idempotency_key) DO UPDATE SET
+                    status = 'sent',
+                    message_id = excluded.message_id,
+                    error_detail = '',
+                    updated_at = excluded.updated_at
+                """,
+                (idempotency_key, message_id, now, now),
+            )
+            self._conn.commit()
+
+    def mark_send_uncertain(
+        self,
+        idempotency_key: str,
+        error_detail: str,
+        message_id: str = "",
+    ) -> None:
+        """Mark an in-flight reservation as 'uncertain' so retries do NOT blindly re-send."""
+        now = _utc_now()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO sent_idempotency
+                    (idempotency_key, status, message_id, error_detail, created_at, updated_at)
+                VALUES (?, 'uncertain', ?, ?, ?, ?)
+                ON CONFLICT(idempotency_key) DO UPDATE SET
+                    status = 'uncertain',
+                    message_id = CASE
+                        WHEN excluded.message_id != '' THEN excluded.message_id
+                        ELSE sent_idempotency.message_id
+                    END,
+                    error_detail = excluded.error_detail,
+                    updated_at = excluded.updated_at
+                """,
+                (idempotency_key, message_id, error_detail, now, now),
+            )
+            self._conn.commit()
+
+    def get_send_record(self, idempotency_key: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT idempotency_key, status, message_id, error_detail, created_at, updated_at
+                FROM sent_idempotency
+                WHERE idempotency_key = ?
+                """,
+                (idempotency_key,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
     def has_sent_key(self, idempotency_key: str) -> bool:
         with self._lock:
             row = self._conn.execute(
@@ -508,15 +623,7 @@ class Database:
         return row is not None
 
     def record_sent_key(self, idempotency_key: str, message_id: str) -> None:
-        with self._lock:
-            self._conn.execute(
-                """
-                INSERT OR IGNORE INTO sent_idempotency (idempotency_key, message_id, created_at)
-                VALUES (?, ?, ?)
-                """,
-                (idempotency_key, message_id, _utc_now()),
-            )
-            self._conn.commit()
+        self.finalize_send_key(idempotency_key, message_id)
 
     def get_sent_message_id(self, idempotency_key: str) -> str | None:
         with self._lock:
@@ -524,4 +631,6 @@ class Database:
                 "SELECT message_id FROM sent_idempotency WHERE idempotency_key = ?",
                 (idempotency_key,),
             ).fetchone()
-        return row["message_id"] if row is not None else None
+        if row is None or not row["message_id"]:
+            return None
+        return row["message_id"]
