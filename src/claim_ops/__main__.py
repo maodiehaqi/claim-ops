@@ -38,8 +38,18 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         mail_provider = MockGmailProvider()
         mode_label = "Mock Demo Mailbox (demo_data/mock_mailbox.json)"
 
-    app = create_app(db_path=args.db, mail_provider=mail_provider)
-    print(f"ClaimOps Web UI starting on http://{args.host}:{args.port} [{mode_label}]")
+    app = create_app(
+        db_path=args.db,
+        mail_provider=mail_provider,
+        sync_interval_seconds=args.sync_interval,
+        enable_background_sync=not args.no_background_sync,
+    )
+    sync_label = (
+        f"后台自动同步: 每 {args.sync_interval:g}s"
+        if not args.no_background_sync
+        else "后台自动同步: 已关闭（仅手动同步）"
+    )
+    print(f"ClaimOps Web UI starting on http://{args.host}:{args.port} [{mode_label} | {sync_label}]")
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
@@ -345,6 +355,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_serve.add_argument("--credentials", default=None, help="Path to Google OAuth client_secret.json")
     p_serve.add_argument("--token", default=None, help="Path to local Gmail OAuth token.json")
+    p_serve.add_argument(
+        "--sync-interval",
+        type=float,
+        default=60.0,
+        help="Background thread-sync interval in seconds (default: 60)",
+    )
+    p_serve.add_argument(
+        "--no-background-sync",
+        action="store_true",
+        help="Disable background thread polling (manual sync only)",
+    )
     p_serve.set_defaults(func=_cmd_serve)
 
     # demo

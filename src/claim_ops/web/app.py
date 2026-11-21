@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from claim_ops.ai.service import AIService, DATA_TRANSMISSION_NOTICE
@@ -16,6 +18,7 @@ from claim_ops.channels.google_play import GooglePlayRouter
 from claim_ops.channels.stripe import StripeRouter
 from claim_ops.config import DEFAULT_DB_PATH
 from claim_ops.db import Database
+from claim_ops.engine.poller import BackgroundSyncService
 from claim_ops.engine.workflow import DisputeWorkflow
 from claim_ops.knowledge.loader import KnowledgeBase
 from claim_ops.mail.base import MailProvider
@@ -255,6 +258,8 @@ def create_app(
     mail_provider: MailProvider | None = None,
     ai_service: AIService | None = None,
     cred_store: CredentialStore | None = None,
+    sync_interval_seconds: float = 60.0,
+    enable_background_sync: bool = True,
 ) -> FastAPI:
     """Create and wire the ClaimOps FastAPI application."""
     db = Database(db_path if db_path is not None else DEFAULT_DB_PATH)
@@ -265,10 +270,21 @@ def create_app(
     )
     ai = ai_service if ai_service is not None else AIService(store)
     workflow = DisputeWorkflow(db=db, mail=mail, kb=kb, ai_service=ai)
+    poller = BackgroundSyncService(workflow=workflow, interval_seconds=sync_interval_seconds)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if enable_background_sync:
+            poller.start()
+        try:
+            yield
+        finally:
+            poller.stop()
 
     app = FastAPI(
         title="ClaimOps — AI Subscription Dispute Assistant",
         version="0.1.0",
+        lifespan=lifespan,
     )
 
     # Expose handles for CLI / test inspection
@@ -278,6 +294,7 @@ def create_app(
     app.state.cred_store = store
     app.state.ai_service = ai
     app.state.workflow = workflow
+    app.state.poller = poller
 
     # ------------------------------------------------------------------
     # Static Web UI
@@ -310,6 +327,11 @@ def create_app(
         }
 
         return {
+            "mode": (
+                "mock_demo"
+                if is_mock
+                else ("gmail_live" if gmail_auth else "gmail_unauthenticated")
+            ),
             "gmail_authenticated": gmail_auth,
             "mock_mode": is_mock,
             "mail_provider": type(mail).__name__,
@@ -317,7 +339,13 @@ def create_app(
             "ai_consent_granted": store.has_ai_consent(),
             "ai_provider_config": safe_cfg,
             "data_transmission_notice": DATA_TRANSMISSION_NOTICE,
+            "sync_status": poller.get_status(),
         }
+
+    @app.post("/api/sync/run")
+    def run_manual_sync() -> dict[str, Any]:
+        """Manually trigger a full active-thread sync & due pre-authorized follow-up check."""
+        return poller.run_once(trigger="manual")
 
     @app.post("/api/settings/ai-key")
     def update_ai_key_settings(req: AIKeySettingsRequest) -> dict[str, Any]:
@@ -555,9 +583,44 @@ def create_app(
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        poller.record_manual_case_sync(result)
         payload = dict(result)
+        payload["sync_status"] = poller.get_status()
         payload["case_summary"] = _build_case_summary(db, kb, case_id)
         return payload
+
+    @app.get("/api/cases/{case_id}/chargeback/export")
+    def export_chargeback_pack(
+        case_id: str,
+        format: str = Query(default="markdown", pattern="^(markdown|json)$"),
+    ) -> Response:
+        """Export the Chargeback evidence pack for bank submission without auto-escalating case status."""
+        case = db.get_case(case_id)
+        if case is None:
+            raise HTTPException(status_code=404, detail=f"Case '{case_id}' not found.")
+        evidence = db.get_evidence(case_id)
+        portal = _recommend_portal_for_case(case, kb)
+        pack = workflow.chargeback.build_evidence_pack(case=case, evidence=evidence, portal=portal)
+
+        safe_id = "".join(ch for ch in case_id if ch.isalnum() or ch in ("-", "_")) or "case"
+        if format == "json":
+            body = json.dumps(pack, ensure_ascii=False, indent=2)
+            return Response(
+                content=body,
+                media_type="application/json; charset=utf-8",
+                headers={
+                    "Content-Disposition": f'attachment; filename="chargeback-{safe_id}.json"'
+                },
+            )
+
+        md_text = str(pack.get("markdown") or "")
+        return Response(
+            content=md_text,
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="chargeback-{safe_id}.md"'
+            },
+        )
 
     @app.post("/api/cases/{case_id}/chargeback/confirm")
     def confirm_chargeback(

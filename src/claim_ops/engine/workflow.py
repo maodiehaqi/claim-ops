@@ -1730,9 +1730,115 @@ class DisputeWorkflow:
                 continue
             if not case.primary_thread_id:
                 continue
-            report = self.sync_thread(case.id, simulate_ai_failure=simulate_ai_failure)
-            reports.append({"case_id": case.id, **report})
+            try:
+                report = self.sync_thread(case.id, simulate_ai_failure=simulate_ai_failure)
+                reports.append({"case_id": case.id, **report})
+            except Exception as exc:
+                reports.append(
+                    {
+                        "case_id": case.id,
+                        "synced": False,
+                        "thread_id": case.primary_thread_id,
+                        "fetched_count": 0,
+                        "new_replies_processed": 0,
+                        "skipped_count": 0,
+                        "results": [],
+                        "error": str(exc),
+                    }
+                )
         return reports
+
+    @staticmethod
+    def _parse_utc_timestamp(raw: str | None) -> datetime | None:
+        if not raw:
+            return None
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc)
+        except ValueError:
+            return None
+
+    def _has_received_support_reply(self, case: DisputeCase) -> bool:
+        if case.status in (
+            CaseStatus.REPLY_RECEIVED,
+            CaseStatus.AWAITING_USER_DECISION,
+            CaseStatus.RESOLVED,
+            CaseStatus.ESCALATED_CHARGEBACK,
+        ):
+            return True
+        evidence = self.db.get_evidence(case.id)
+        return any(ev.category == "support_inbound" for ev in evidence)
+
+    def execute_due_preauthorized_followups(
+        self,
+        now: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """Execute due, explicitly pre-authorized one-time follow-ups across active cases.
+
+        Safety invariants:
+        - NEVER sends if preauth_enabled is False (unauthorized).
+        - NEVER sends if due_at > now (not yet due).
+        - NEVER sends if an inbound support reply has already been received (cancels reminder instead).
+        - Strictly at-most-once via atomic persistent reservation in DispatchService.
+        """
+        current_time = now or datetime.now(timezone.utc)
+        if current_time.tzinfo is None:
+            current_time = current_time.replace(tzinfo=timezone.utc)
+
+        results: list[dict[str, Any]] = []
+        for case in self.db.list_cases():
+            if case.status in (CaseStatus.RESOLVED, CaseStatus.ESCALATED_CHARGEBACK):
+                continue
+            if not case.primary_thread_id or not case.support_recipient:
+                continue
+
+            followups = self.db.list_followups(case.id)
+            for fu in followups:
+                if not fu.preauth_enabled or fu.preauth_used or fu.status != "scheduled":
+                    continue
+
+                # If support already replied, do NOT send automatic follow-up; cancel it cleanly.
+                if self._has_received_support_reply(case):
+                    canceled = fu.model_copy(update={"status": "canceled"})
+                    self.db.save_followup(canceled)
+                    self._log_event(
+                        case.id,
+                        "preauth_followup_skipped_reply_received",
+                        "检测到已收到客服回信，自动取消原计划的一次性催办，不再外发。",
+                        {"followup_id": fu.id},
+                    )
+                    results.append(
+                        {
+                            "case_id": case.id,
+                            "followup_id": fu.id,
+                            "sent": False,
+                            "skipped_reason": "reply_already_received",
+                        }
+                    )
+                    continue
+
+                due_dt = self._parse_utc_timestamp(fu.due_at)
+                if due_dt is None or due_dt > current_time:
+                    continue
+
+                try:
+                    res = self.execute_preauthorized_followup(case.id)
+                    results.append({"case_id": case.id, "followup_id": fu.id, **res})
+                except Exception as exc:
+                    results.append(
+                        {
+                            "case_id": case.id,
+                            "followup_id": fu.id,
+                            "sent": False,
+                            "error": str(exc),
+                        }
+                    )
+        return results
 
     def get_case_summary(self, case_id: str) -> dict[str, Any]:
         """Return complete case state, portal, candidates, evidence, drafts, followups, interventions, and events."""

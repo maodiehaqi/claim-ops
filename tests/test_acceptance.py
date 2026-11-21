@@ -1305,3 +1305,236 @@ def test_12_real_gmail_provider_thread_sync_into_workflow(tmp_path: Path) -> Non
     assert sync_resp_2.status_code == 200
     assert sync_resp_2.json()["new_replies_processed"] == 0
     assert len(sync_resp_2.json()["case_summary"]["drafts"]) == draft_count_before
+
+
+# ---------------------------------------------------------------------------
+# Test 13: Background Poller (New Replies, Dedup, Due Preauth Follow-up,
+#          Unauthorized / Already-Replied Guards, Error Recovery & Clean Stop)
+# ---------------------------------------------------------------------------
+
+
+def test_13_background_poller_replies_dedup_due_followup_and_error_recovery(tmp_path: Path) -> None:
+    import time
+    from datetime import datetime, timedelta, timezone
+
+    from claim_ops.web.app import create_app
+
+    class FlakyMockMail(MockGmailProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_get_thread = False
+
+        def get_thread(self, thread_id: str) -> list[EmailMessage]:
+            if self.fail_get_thread:
+                raise RuntimeError("Transient Gmail 503 Service Unavailable")
+            return super().get_thread(thread_id)
+
+    mail = FlakyMockMail()
+    cred_store = CredentialStore(
+        fallback_path=tmp_path / "bg_poller_creds.json",
+        use_keyring=False,
+    )
+    app = create_app(
+        db_path=tmp_path / "bg_poller.db",
+        mail_provider=mail,
+        cred_store=cred_store,
+        sync_interval_seconds=0.08,
+        enable_background_sync=True,
+    )
+
+    past_due = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+
+    with TestClient(app) as client:
+        # Poller should be running automatically via FastAPI lifespan
+        status_0 = client.get("/api/status").json()
+        assert status_0["sync_status"]["running"] is True
+
+        wf: DisputeWorkflow = app.state.workflow
+        db: Database = app.state.db
+
+        # Case A: Pre-authorized due follow-up, NO reply yet -> MUST auto-send ONCE in original thread
+        c_due = wf.create_case_from_description(
+            "Claude Pro 取消续费后仍然被 Stripe 扣了 $20",
+            ai_enabled=False,
+        )
+        d_due = wf.prepare_initial_draft(c_due.id)
+        wf.confirm_and_send_draft(c_due.id, d_due.id, user_confirmed=True)
+        c_due = db.get_case(c_due.id)
+        assert c_due is not None and c_due.primary_thread_id
+        wf.authorize_one_time_followup(c_due.id, due_at=past_due)
+
+        # Case B: NOT pre-authorized -> MUST NEVER auto-send
+        c_unauth = wf.create_case_from_description(
+            "Notion Plus 在 Google Play 上被扣了 $10",
+            ai_enabled=False,
+        )
+        d_unauth = wf.prepare_initial_draft(c_unauth.id)
+        wf.confirm_and_send_draft(c_unauth.id, d_unauth.id, user_confirmed=True)
+        # Keep only default (preauth_enabled=False) reminder, force its due_at into the past
+        for fu in db.list_followups(c_unauth.id):
+            db.save_followup(fu.model_copy(update={"due_at": past_due}))
+
+        # Case C: Pre-authorized due follow-up, BUT support reply arrives on thread ->
+        # Background poller MUST ingest the reply first, auto back-search/draft, and NOT send follow-up!
+        c_replied = wf.create_case_from_description(
+            "Claude Pro 取消续费后仍然被 Stripe 扣了 $20",
+            ai_enabled=False,
+        )
+        d_replied = wf.prepare_initial_draft(c_replied.id)
+        wf.confirm_and_send_draft(c_replied.id, d_replied.id, user_confirmed=True)
+        c_replied = db.get_case(c_replied.id)
+        assert c_replied is not None and c_replied.primary_thread_id
+        # Inject inbound support reply BEFORE the preauth follow-up is due so poller sees reply first
+        mail.inject_simulated_reply(
+            EmailMessage(
+                id="msg-bg-reply-c-01",
+                thread_id=c_replied.primary_thread_id,
+                sender="Anthropic Support <support@anthropic.com>",
+                to="demo.user@gmail.com",
+                subject="Re: Refund Request - Claude Pro",
+                date="2026-10-16T15:40:00Z",
+                body="Please provide your cancellation confirmation reference and Stripe invoice number.",
+                labels=["INBOX"],
+                permalink="mock://mail/msg-bg-reply-c-01",
+                is_simulated=True,
+            ),
+            thread_id=c_replied.primary_thread_id,
+        )
+        wf.authorize_one_time_followup(c_replied.id, due_at=past_due)
+
+        # Wait for background poller to run at least 2 cycles after setup without any button click
+        cycles_baseline = client.get("/api/status").json()["sync_status"]["cycles_completed"]
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            st = client.get("/api/status").json()["sync_status"]
+            if st["cycles_completed"] >= cycles_baseline + 2:
+                break
+            time.sleep(0.05)
+
+        st_after = client.get("/api/status").json()["sync_status"]
+        assert st_after["cycles_completed"] >= cycles_baseline + 2
+        assert st_after["last_status"] == "ok"
+        assert st_after["last_sync_at"] is not None
+
+        # Total outbound = 3 initial drafts + EXACTLY 1 automatic follow-up (Case A only!)
+        assert len(mail.sent_messages) == 4
+        followup_msgs = [m for m in mail.sent_messages if "Follow-up" in m.subject]
+        assert len(followup_msgs) == 1
+        assert followup_msgs[0].thread_id == c_due.primary_thread_id
+        assert followup_msgs[0].to == c_due.support_recipient
+
+        # Case B (unauthorized) had zero follow-ups sent
+        c_unauth_tid = db.get_case(c_unauth.id).primary_thread_id
+        assert all(m.thread_id != c_unauth_tid for m in followup_msgs)
+
+        # Case C: inbound reply was ingested automatically, next draft created, and follow-up canceled (not sent)
+        c_replied_drafts = db.list_drafts(c_replied.id)
+        assert len(c_replied_drafts) == 2  # initial + auto-drafted reply (deduplicated across cycles!)
+        assert c_replied_drafts[-1].fact_check.passed is True
+        c_replied_fus = [f for f in db.list_followups(c_replied.id) if f.preauth_enabled]
+        assert c_replied_fus and c_replied_fus[-1].status == "canceled"
+        assert c_replied_fus[-1].preauth_used is False
+
+        # Trigger transient error -> poller records error state and survives
+        mail.fail_get_thread = True
+        err_res = client.post("/api/sync/run").json()
+        assert err_res["ok"] is False
+        assert err_res["sync_status"]["last_status"] == "error"
+        assert "503" in (err_res["sync_status"]["last_error"] or "")
+
+        # Clear error -> poller recovers automatically on next cycle/manual run
+        mail.fail_get_thread = False
+        rec_res = client.post("/api/sync/run").json()
+        assert rec_res["ok"] is True
+        assert rec_res["sync_status"]["last_status"] == "ok"
+        assert rec_res["sync_status"]["last_error"] is None
+        # Still strictly no duplicate sends!
+        assert len(mail.sent_messages) == 4
+
+    # After exiting TestClient lifespan, background poller MUST be cleanly stopped
+    assert app.state.poller.is_running() is False
+    assert app.state.poller.get_status()["last_status"] == "stopped"
+
+
+# ---------------------------------------------------------------------------
+# Test 14: Chargeback Export/Copy + Mode Distinction + README/CLI Parity
+# ---------------------------------------------------------------------------
+
+
+def test_14_chargeback_export_ui_modes_and_readme_cli_parity(tmp_path: Path) -> None:
+    from claim_ops.__main__ import build_parser
+    from claim_ops.config import PROJECT_ROOT
+    from claim_ops.web.app import create_app
+
+    # 1) Chargeback export (.md & .json) works and preserves confirmation gate
+    cred_store = CredentialStore(
+        fallback_path=tmp_path / "cb_export_creds.json",
+        use_keyring=False,
+    )
+    app_mock = create_app(
+        db_path=tmp_path / "cb_export.db",
+        mail_provider=MockGmailProvider(),
+        cred_store=cred_store,
+        enable_background_sync=False,
+    )
+    client = TestClient(app_mock)
+
+    # Mock mode status & UI HTML checks
+    st_mock = client.get("/api/status").json()
+    assert st_mock["mode"] == "mock_demo"
+    assert st_mock["mock_mode"] is True
+
+    html = client.get("/").text
+    assert "copyChargebackMarkdown" in html
+    assert "/chargeback/export?format=markdown" in html
+    assert "/chargeback/export?format=json" in html
+    assert "runGlobalSync" in html
+    assert "syncCurrentThread" in html
+
+    c_resp = client.post(
+        "/api/cases",
+        json={"description": "Claude Pro 取消续费后仍然被 Stripe 扣了 $20", "ai_enabled": False},
+    )
+    case_id = c_resp.json()["id"]
+
+    # Export Markdown & JSON directly for bank submission
+    md_resp = client.get(f"/api/cases/{case_id}/chargeback/export?format=markdown")
+    assert md_resp.status_code == 200
+    assert "attachment;" in md_resp.headers.get("content-disposition", "")
+    assert "INV-CLAUDE-2026-1001" in md_resp.text
+    assert "20.00" in md_resp.text
+
+    json_resp = client.get(f"/api/cases/{case_id}/chargeback/export?format=json")
+    assert json_resp.status_code == 200
+    assert "attachment;" in json_resp.headers.get("content-disposition", "")
+    pack_data = json_resp.json()
+    assert pack_data["requires_user_confirmation"] is True
+    assert pack_data["header"]["order_id"] == "INV-CLAUDE-2026-1001"
+
+    # Exporting materials MUST NOT bypass the confirmation gate or escalate status
+    case_after_export = client.get(f"/api/cases/{case_id}").json()["case"]
+    assert case_after_export["status"] != CaseStatus.ESCALATED_CHARGEBACK.value
+
+    # 2) Formal Gmail mode distinction in /api/status
+    app_gmail = create_app(
+        db_path=tmp_path / "gmail_mode.db",
+        mail_provider=GmailProvider(token_path=tmp_path / "nonexistent_token.json"),
+        cred_store=cred_store,
+        enable_background_sync=False,
+    )
+    st_gmail = TestClient(app_gmail).get("/api/status").json()
+    assert st_gmail["mock_mode"] is False
+    assert st_gmail["mode"] == "gmail_unauthenticated"
+
+    # 3) README & CLI flag parity check
+    parser = build_parser()
+    parsed_auth = parser.parse_args(["auth-gmail", "--credentials", "client_secret.json"])
+    assert parsed_auth.credentials == "client_secret.json"
+    parsed_serve = parser.parse_args(["serve", "--real-gmail", "--sync-interval", "45"])
+    assert parsed_serve.real_gmail is True
+    assert parsed_serve.sync_interval == 45.0
+
+    readme_text = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "--credentials" in readme_text
+    assert "--real-gmail" in readme_text
+    assert "--client-secret" not in readme_text

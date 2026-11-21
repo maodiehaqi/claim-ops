@@ -61,13 +61,26 @@ pip install -e ".[dev]"
 python -m claim_ops demo
 ```
 
-### 3. 启动本地 Web 控制台
+### 3. 启动本地 Web 控制台（测试演示模式 vs 正式 Gmail 模式）
+
+- **测试演示模式（默认，使用模拟邮箱 `demo_data/mock_mailbox.json`，不外发真实邮件）**：
 
 ```bash
 python -m claim_ops serve
 ```
 
-启动后在浏览器访问 `http://127.0.0.1:8000` 即可查看案件看板、证据时间线、官方入口、草稿确认、AI 配置与知识库面板。
+- **正式真实 Gmail 模式（连接已授权的个人 Gmail 邮箱）**：
+
+```bash
+python -m claim_ops serve --real-gmail
+```
+
+> 可选参数：
+> - `--sync-interval 60`：设置后台有节制的线程新回信轮询间隔（秒，默认 `60` 秒；同时检查到期且已明确授权的一次性催办，若已收到客服回信或未授权则绝不自动发信）。
+> - `--no-background-sync`：关闭后台轮询，仅在点击界面「立即同步」或「同步线程新回信」时手动同步。
+> - `--host 127.0.0.1 --port 8000`：自定义监听地址与端口。
+
+启动后在浏览器访问 `http://127.0.0.1:8000` 即可使用。界面顶部状态栏会明确区分 **「🧪 测试演示模式 (Mock 邮箱)」** 与 **「📧 正式 Gmail 模式」**（正式模式下自动隐藏测试模拟工具栏，避免误操作），并实时显示后台同步状态、最近同步时间与异常提示。
 
 ---
 
@@ -88,13 +101,17 @@ python -m claim_ops serve
    - Application type 选择 **Desktop app**。
    - 创建完成后点击下载 JSON，重命名为 `client_secret.json` 并放置于本地安全路径（例如 `~/.claim-ops/client_secret.json` 或项目根目录外，**切勿提交到 Git 仓库**）。
 
-### 2. 运行本地授权命令
+### 2. 运行本地授权命令并启动正式模式
 
 ```bash
-python -m claim_ops auth-gmail --client-secret /path/to/client_secret.json
+# 1) 完成本地浏览器 OAuth 2.0 授权（参数为 --credentials）
+python -m claim_ops auth-gmail --credentials /path/to/client_secret.json
+
+# 2) 使用真实 Gmail 启动本地控制台（默认每 60 秒后台自动同步新回信）
+python -m claim_ops serve --real-gmail
 ```
 
-命令将拉起本地浏览器完成 OAuth 授权，并将刷新令牌安全保存在本地用户目录（`~/.claim-ops/gmail_token.json`）。
+命令将拉起本地浏览器完成 OAuth 授权，并将刷新令牌安全保存在本地用户目录（`~/.claim-ops/gmail_token.json`）。可通过 `--token /custom/path/gmail_token.json` 自定义令牌路径。
 
 ### 3. 隐私与数据边界声明
 
@@ -119,9 +136,17 @@ ClaimOps 支持**纯规则模式**与 **BYOK（Bring Your Own Key）AI 增强模
 
 ### 配置 BYOK API Key
 
-你可以通过 Web 控制台「AI 设置」面板配置，或使用本地环境变量 / 凭据存储：
+你可以通过 Web 控制台「⚙️ AI 配置 (BYOK)」面板配置，或使用命令行工具（输入 Key 时自动隐藏，不回显至终端与日志）：
 
-- **本地凭据存储**：优先写入操作系统安全凭据库（Windows Credential Manager / macOS Keychain / Linux Secret Service，基于 `keyring`）；若无系统 keyring 环境，则回退到本地受限权限配置文件（仅本机可读，不进入 Git）。
+```bash
+# 交互式配置（先展示数据传输最小化说明，确认后隐藏输入 Key）
+python -m claim_ops config-key --base-url https://api.openai.com/v1 --model gpt-4o-mini
+
+# 删除本地保存的 API Key 并撤回云端传输授权
+python -m claim_ops config-key --delete
+```
+
+- **本地凭据存储**：优先写入操作系统安全凭据库（Windows Credential Manager / macOS Keychain / Linux Secret Service，基于 `keyring`）；若无系统 keyring 环境，则回退到本地受限权限配置文件（`~/.claim-ops/credentials.json`，仅本机可读，不进入 Git）。
 - **云端传输最小化原则**：开启 AI 模式后，系统仅在分析客服回复或起草下一轮邮件时，将**当前案件的最小必要脱敏摘要与相关邮件片段**发送至你指定的模型接口，不会全量扫描或上传你的整个邮箱。
 - **故障自动降级**：若遇到 API Key 无效、额度耗尽、网络断开或请求超时，系统不会中断案件流程；所有证据、状态、官方入口与规则草稿均正常产出，并在案件记录中清晰标注 `ai_fallback_notice`。
 
@@ -162,7 +187,7 @@ ClaimOps 支持**纯规则模式**与 **BYOK（Bring Your Own Key）AI 增强模
 pytest -v
 ```
 
-`tests/test_acceptance.py` 覆盖以下 8 项核心验收场景（全部支持离线确定性运行）：
+`tests/test_acceptance.py` 覆盖以下核心验收场景（全部支持离线确定性运行）：
 
 1. **真实 Gmail Provider 结构与 Permalink**：验证 `GmailProvider` 永久链接格式（`https://mail.google.com/mail/u/0/#all/<id>`）、邮件解析结构及与 `MockGmailProvider` 的接口一致性。
 2. **无 API Key 纯规则模式（Google Play + Stripe 双渠道）**：同时验证 Google Play（Notion Plus）与 Stripe（Claude Pro）案例的订单提取、原文链接时间线、带来源 URL 与 `verified_at` 的官方入口推荐、通过 FactCheck 的模板草稿与跟进提醒。
@@ -171,7 +196,12 @@ pytest -v
 5. **首次外发确认与幂等防重发**：验证首次外发必须确认并完整暴露收件人/主题/正文/附件；一次性预授权跟进多次触发仍严格**只发送一次**；相同 `message_id` 的客服回复重复同步自动去重。
 6. **模型故障自动降级**：分别触发无效 API Key 与网络超时故障，验证案件证据、状态、官方入口与规则草稿无缝继续运行，并输出清晰的 `ai_fallback_notice`。
 7. **独立三里程碑 + 银行拒付证据包人工确认**：验证 `renewal_canceled` / `refund_approved` / `refund_settled` 独立记录，以及拒付证据包在未经用户显式确认前不会将案件状态改为 `ESCALATED_CHARGEBACK`。
-8. **FastAPI Web 接口冒烟测试**：通过 `fastapi.testclient.TestClient` 验证 `/api/status`、`/api/knowledge` 与创建案件接口可用。
+8. **FastAPI Web 接口冒烟测试**：验证 `/api/status`、`/api/knowledge` 与创建案件接口可用。
+9. **并发发信原子占位防重**：多线程并发竞争同一草稿与同一预授权催办，验证发信前持久化原子占位确保严格仅外发 1 次。
+10. **发信后本地崩溃与超时不确定结果防盲目重试**：验证发信成功但本地写入崩溃、或发信超时结果不明时保留占位并拒绝盲目重发。
+11. **Web 显式确认 Fail-Closed 门禁**：验证 `/send` 与 `/chargeback/confirm` 缺少确认字段或 `user_confirmed=false` 时不发信、不升级。
+12. **真实 `GmailProvider` 线程同步入工作流**：使用真实 Gmail API v1 协议结构 Mock，验证 `sync-thread` 拉取新回信、跳过 `SENT` 邮件、自动补查并幂等去重。
+13. **后台有节制轮询、到期一次性催办、未授权/已回信不发、错误恢复与 Chargeback 材料导出**：验证本地 Web 运行时自动拉取新回信、去重、同线程到期催办、已收回信自动取消催办、异常后自动恢复与干净停止，以及 Chargeback `.md` / `.json` 导出不绕过确认门禁。
 
 ---
 

@@ -475,6 +475,8 @@
     </nav>
     <div class="status-bar">
       <span id="status-mail" class="pill pill-dark-info">加载邮箱状态...</span>
+      <span id="status-sync" class="pill pill-dark-info" title="后台自动同步状态">🔄 同步: 初始化中</span>
+      <button class="btn btn-sm btn-dark" onclick="runGlobalSync()">🔄 立即同步</button>
       <span id="status-ai" class="pill pill-dark-warn">AI: 规则模式</span>
       <button class="btn btn-sm btn-dark" onclick="openAiModal()">⚙️ AI 配置 (BYOK)</button>
     </div>
@@ -497,8 +499,8 @@
           <button type="submit" class="btn btn-primary" style="width:100%;">🔍 检索邮箱并创建案件</button>
         </form>
 
-        <div style="margin-top: 16px; border-top: 1px solid var(--border); padding-top: 14px;">
-          <div class="muted" style="font-weight:600; margin-bottom:6px;">⚡ 一键体验演示场景（Mock 邮箱）</div>
+        <div id="demo-seed-panel" style="margin-top: 16px; border-top: 1px solid var(--border); padding-top: 14px;">
+          <div class="muted" style="font-weight:600; margin-bottom:6px;">🧪 测试演示场景（仅 Mock 模拟邮箱模式）</div>
           <div class="demo-grid">
             <button type="button" class="btn demo-btn" onclick="quickDemo('claude')">1. Claude / Stripe（取消后仍扣费 $20）</button>
             <button type="button" class="btn demo-btn" onclick="quickDemo('notion')">2. Notion / Google Play（超 48h 扣费 $10）</button>
@@ -698,15 +700,38 @@
         const s = await api('/api/status');
         state.status = s;
         const mailEl = document.getElementById('status-mail');
+        const demoPanel = document.getElementById('demo-seed-panel');
         if (s.mock_mode) {
           mailEl.className = 'pill pill-dark-info';
-          mailEl.textContent = '📧 Mock 演示邮箱模式';
+          mailEl.textContent = '🧪 测试演示模式 (Mock 邮箱 · 不外发真实邮件)';
+          if (demoPanel) demoPanel.style.display = 'block';
         } else if (s.gmail_authenticated) {
           mailEl.className = 'pill pill-dark-ok';
-          mailEl.textContent = '📧 Gmail 已授权';
+          mailEl.textContent = '📧 正式 Gmail 模式 (已授权)';
+          if (demoPanel) demoPanel.style.display = 'none';
         } else {
           mailEl.className = 'pill pill-dark-warn';
-          mailEl.textContent = '📧 Gmail 未授权';
+          mailEl.textContent = '⚠️ 正式 Gmail 模式 (未授权，请先运行 auth-gmail)';
+          if (demoPanel) demoPanel.style.display = 'none';
+        }
+
+        const syncEl = document.getElementById('status-sync');
+        const st = s.sync_status || {};
+        if (syncEl) {
+          const lastTime = st.last_sync_at ? st.last_sync_at.slice(11, 19) + 'Z' : '尚未同步';
+          if (st.last_status === 'error' && st.last_error) {
+            syncEl.className = 'pill pill-dark-warn';
+            syncEl.textContent = `⚠️ 同步异常 (${lastTime})`;
+            syncEl.title = `最近失败: ${st.last_error}`;
+          } else if (st.running) {
+            syncEl.className = 'pill pill-dark-ok';
+            syncEl.textContent = `🔄 后台同步中 (${st.interval_seconds || 60}s · ${lastTime})`;
+            syncEl.title = `最近同步: ${st.last_sync_at || '无'} | 新回信: ${st.last_new_replies || 0} | 自动催办: ${st.last_followups_sent || 0}`;
+          } else {
+            syncEl.className = 'pill pill-dark-info';
+            syncEl.textContent = `⏸️ 仅手动同步 (${lastTime})`;
+            syncEl.title = `最近同步: ${st.last_sync_at || '无'}`;
+          }
         }
 
         const aiEl = document.getElementById('status-ai');
@@ -1001,13 +1026,15 @@
             <h3 class="card-title">✉️ 草稿确认预览与跟进操作</h3>
             <div class="action-bar" style="margin-top:0;">
               <button class="btn btn-primary btn-sm" onclick="prepareInitialDraft()" ${c.status === 'needs_disambiguation' ? 'disabled' : ''}>📝 生成初始申诉草稿</button>
+              <button class="btn btn-sm" onclick="syncCurrentThread()" ${!c.primary_thread_id ? 'disabled title="发送首次邮件建立线程后可同步"' : ''}>🔄 同步线程新回信</button>
               <button class="btn btn-sm" onclick="authorizeFollowup()" ${c.status === 'needs_disambiguation' ? 'disabled' : ''}>⏱️ 授权一次性常规催促</button>
               <button class="btn btn-sm" onclick="executeFollowup()">🚀 执行已授权催促</button>
             </div>
           </div>
 
+          ${(state.status && state.status.mock_mode === false) ? '' : `
           <div class="banner banner-info" style="margin-bottom:12px;">
-            <strong>🧪 演示模拟工具栏（测试客服回复 / 自动回查 / AI 降级回退）：</strong>
+            <strong>🧪 演示模拟工具栏（仅测试模式：模拟客服回复 / 自动回查 / AI 降级回退）：</strong>
             <div class="action-bar" style="margin-top:8px;">
               <button class="btn btn-sm" onclick="simulateReply('${presetReqKey}', null)">📩 模拟客服索要补充材料</button>
               <button class="btn btn-sm" onclick="simulateReply('${presetReqKey}', 'timeout')">⚠️ 模拟客服回复 + AI 失败自动降级</button>
@@ -1016,6 +1043,7 @@
               <button class="btn btn-sm" onclick="simulateReply('refusal', null)">🚫 模拟客服拒绝退款</button>
             </div>
           </div>
+          `}
 
           ${drafts.length ? drafts.map(dr => {
             const fc = dr.fact_check || { passed: true, mismatches: [] };
@@ -1129,10 +1157,15 @@
       `;
       if (state.chargebackPack) {
         const pack = state.chargebackPack;
-        const previewText = pack.markdown_summary || pack.summary_text || JSON.stringify(pack, null, 2);
+        const previewText = pack.markdown || pack.markdown_summary || pack.summary_text || JSON.stringify(pack, null, 2);
         cbHtml += `
           <div class="banner banner-warning">
-            <strong>⚠️ 升级前人工确认提示：</strong>请核对下方争议金额、订单号、取消记录与沟通过程。发卡行拒付可能导致对应商家账号受限，请确认无误后再升级案件状态。
+            <strong>⚠️ 升级前人工确认提示：</strong>请核对下方争议金额、订单号、取消记录与沟通过程。您可以先复制或下载材料包留档提交给发卡行；<strong>复制/下载不会自动升级案件状态</strong>，需点击下方红色确认按钮后才标记为已升级拒付。
+          </div>
+          <div class="action-bar" style="margin-bottom:10px;">
+            <button class="btn btn-sm" onclick="copyChargebackMarkdown()">📋 复制银行争议材料 (Markdown)</button>
+            <a class="btn btn-sm" href="/api/cases/${encodeURIComponent(c.id)}/chargeback/export?format=markdown" download>⬇️ 下载 Markdown (.md)</a>
+            <a class="btn btn-sm" href="/api/cases/${encodeURIComponent(c.id)}/chargeback/export?format=json" download>⬇️ 下载结构化证据 (.json)</a>
           </div>
           <div class="pre-pack">${esc(previewText)}</div>
           <div class="action-bar">
@@ -1283,6 +1316,55 @@
         renderCaseDetail();
       } catch (err) {
         toast('生成证据包失败: ' + err.message, 'error');
+      }
+    }
+
+    async function runGlobalSync() {
+      try {
+        const res = await api('/api/sync/run', { method: 'POST' });
+        await loadStatus();
+        await loadCases(state.currentCaseId);
+        if (res.ok) {
+          toast(`同步完成：新回信 ${res.new_replies_processed || 0} 封，到期催办 ${res.followups_sent || 0} 封`, 'success');
+        } else {
+          toast('同步遇到部分异常：' + (res.errors || []).join('; '), 'error');
+        }
+      } catch (err) {
+        toast('同步失败: ' + err.message, 'error');
+      }
+    }
+
+    async function syncCurrentThread() {
+      if (!state.currentCaseId) return;
+      try {
+        const res = await api(`/api/cases/${encodeURIComponent(state.currentCaseId)}/sync-thread`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        if (res.case_summary) state.currentDetail = res.case_summary;
+        await loadStatus();
+        await loadCases(state.currentCaseId);
+        toast(`线程同步完成：新处理回信 ${res.new_replies_processed || 0} 封`, 'success');
+      } catch (err) {
+        toast('同步当前线程失败: ' + err.message, 'error');
+      }
+    }
+
+    async function copyChargebackMarkdown() {
+      const pack = state.chargebackPack;
+      if (!pack) return;
+      const text = pack.markdown || pack.markdown_summary || pack.summary_text || JSON.stringify(pack, null, 2);
+      try {
+        await navigator.clipboard.writeText(text);
+        toast('已复制 Chargeback 争议材料（Markdown），可直接粘贴提交发卡行', 'success');
+      } catch (err) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        toast('已复制 Chargeback 争议材料（Markdown）', 'success');
       }
     }
 
